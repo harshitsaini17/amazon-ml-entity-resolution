@@ -21,9 +21,15 @@ STAGE_MODULES = {
     "0": "src.stage0_ingest",
     "1": "src.stage1_normalize",
     "2": "src.stage2_search",
+    # The merge is its own stage rather than a tail call from the search. The search is
+    # the expensive half -- hours per split -- and its parts are on disk, so a merge that
+    # has to be re-run (a changed cap, a fixed bug) must not drag the search with it.
+    "2m": "src.stage2_merge",
     "2b": "src.stage2b_baseline",
 }
-VERIFY_MODULES = {s: f"src.verify.verify_stage{s}" for s in STAGE_MODULES}
+# Only stages that own gates get a verifier. 2m has none of its own: it writes
+# candidates.parquet, which stage 2's gates (G2.1-G2.5) judge.
+VERIFY_MODULES = {s: f"src.verify.verify_stage{s}" for s in ("0", "1", "2", "2b")}
 
 
 def build_parser() -> argparse.ArgumentParser:

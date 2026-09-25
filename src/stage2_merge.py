@@ -10,6 +10,13 @@ present but only 0.5*cos_name when the address is empty -- a ceiling of 0.5 that
 penalise every address-less entity. Those pairs fall back to cos_name
 (`stage2.empty_addr_comb_fallback`), so the number that drives ranking has to be
 derived from the two field cosines, not inherited from a retriever.
+
+One ambiguity this leaves behind, for whoever builds features on these columns:
+`cos_addr == 0.0` means either "the addresses share no n-gram" or "an address is
+missing", because a missing address is a zero vector and its cosine with anything is
+zero. Those are very different situations, and the frozen contract has no column that
+separates them. `addr_tier` in `norm.parquet` is the disambiguator; join it rather
+than reading 0.0 as evidence of dissimilarity.
 """
 from __future__ import annotations
 
@@ -21,8 +28,8 @@ import numpy as np
 import polars as pl
 import scipy.sparse as sp
 
-from src.io_utils import step, write_parquet
-from src.stage2_search import country_frame, part_path, query_ids
+from src.io_utils import read_parquet_metadata, step, write_parquet
+from src.stage2_search import country_frame, part_path, query_ids, search_dir
 from src.stage2_vectorize import fit_country_vectorizers, iter_countries
 
 # Frozen contract. Phase B keys features.parquet on (s1_id, cand_id) and reads these
@@ -200,7 +207,28 @@ def _rowwise_cos(matrix: sp.csr_matrix, left: np.ndarray, right: np.ndarray,
     return out
 
 
-def _with_cosines(pairs: pl.DataFrame, frame: pl.DataFrame, vecs, cfg,
+def country_matrices(frame: pl.DataFrame, vecs) -> tuple[sp.csr_matrix, sp.csr_matrix]:
+    """Vectorise a country's records once, for reuse by every query block.
+
+    These used to be rebuilt inside the block loop, which meant transforming the whole
+    country -- 7.5M records for India -- once per 100k queries, so ~8 times over. The
+    matrices are read-only, so building them once is free correctness-wise.
+
+    Holding both at the same time costs less than the search stage already pays: search
+    holds the *combined* matrix, whose nnz is name + address, plus its transpose. So
+    this peak is bounded by a stage that has already run on this machine.
+    """
+    tiers = frame.get_column("addr_tier").to_list()
+    name_m = vecs.transform_name(frame.get_column("name_core").to_list())
+    # An `empty` tier contributes a zero vector, exactly as the search did: same
+    # method, so cos_addr here cannot disagree with what the search ranked by.
+    addr_m = vecs.transform_addr_masked(frame.get_column("address_norm").to_list(),
+                                        [t == "empty" for t in tiers])
+    return name_m, addr_m
+
+
+def _with_cosines(pairs: pl.DataFrame, frame: pl.DataFrame,
+                  matrices: tuple[sp.csr_matrix, sp.csr_matrix], cfg,
                   country: str) -> pl.DataFrame:
     """Attach cos_name, cos_addr and cos_comb to every pair.
 
@@ -235,21 +263,12 @@ def _with_cosines(pairs: pl.DataFrame, frame: pl.DataFrame, vecs, cfg,
               .with_columns(country=pl.lit(country, dtype=pl.String))
               .sort("s1_id", "cand_id"))            # deterministic block boundaries
 
-    names = frame.get_column("name_core").to_list()
-    addrs = frame.get_column("address_norm").to_list()
-    tiers = frame.get_column("addr_tier").to_list()
     left = joined.get_column("_s1_row").to_numpy()
     right = joined.get_column("_cand_row").to_numpy()
     block = int(cfg.stage2.query_chunk_rows)
-
-    name_m = vecs.transform_name(names)
+    name_m, addr_m = matrices
     cos_name = _rowwise_cos(name_m, left, right, block)
-    del name_m
-    # An `empty` tier contributes a zero vector, exactly as the search did: same
-    # method, so cos_addr here cannot disagree with what the search ranked by.
-    addr_m = vecs.transform_addr_masked(addrs, [t == "empty" for t in tiers])
     cos_addr = _rowwise_cos(addr_m, left, right, block)
-    del addr_m
 
     out = joined.with_columns(
         cos_name=pl.Series(cos_name, dtype=pl.Float32),
@@ -259,6 +278,28 @@ def _with_cosines(pairs: pl.DataFrame, frame: pl.DataFrame, vecs, cfg,
     )
     return (out.with_columns(combine_cosines(out, cfg))
             .drop("_s1_row", "_cand_row", "_s1_tier", "_cand_tier", "addr_empty"))
+
+
+def check_part_provenance(cfg, split: str) -> int:
+    """Fail if any search part was written under a different config than this one.
+
+    The stage clears its own stale output but used to trust its input unconditionally,
+    while stamping the *current* config hash onto `candidates.parquet`. A part left over
+    from an earlier config would then be absorbed by the inner joins -- silently, since
+    ids absent from the current frame simply drop out -- and the result would claim
+    provenance it does not have. G2.4 exists to catch exactly that, and it compares the
+    hash this stage wrote, so the check has to happen here to mean anything.
+    """
+    checked = 0
+    for part in sorted(search_dir(cfg, split).rglob("part.parquet")):
+        found = read_parquet_metadata(part).get("config_hash")
+        if found != cfg.hash:
+            raise ValueError(
+                f"{part} was written under config_hash {found!r}, but this run is "
+                f"{cfg.hash!r}. Re-run stage 2 search for split {split!r} instead of "
+                f"merging parts from two different configs.")
+        checked += 1
+    return checked
 
 
 def run(cfg, split: str, mode: str) -> dict:
@@ -271,8 +312,12 @@ def run(cfg, split: str, mode: str) -> dict:
     queries = query_ids(cfg, split, mode)
     if mode == "dev":
         queries = queries.head(int(cfg.dev.n_queries))
-    query_set = set(queries.get_column("entity_id").to_list())
-    metrics["n_query_s1"] = len(query_set)
+    # Sorted once, outside the country loop: re-sorting 1.73M ids per country allocated
+    # a fresh Series each time for nothing. Kept as a Series rather than a Python set,
+    # which would cost ~200 MB of string objects for a membership test Polars does.
+    query_series = queries.get_column("entity_id").sort()
+    metrics["n_query_s1"] = query_series.len()
+    metrics["parts_checked"] = check_part_provenance(cfg, split)
 
     target = candidates_dir(cfg, split)
     # A stale partition from an earlier run would be read back as if it belonged to this
@@ -290,11 +335,16 @@ def run(cfg, split: str, mode: str) -> dict:
             # Only this country's queries, in sorted blocks, so a part's row groups can
             # be pruned by their s1_id statistics.
             country_queries = (frame.filter(pl.col("source") == 1)
-                               .filter(pl.col("entity_id").is_in(
-                                   pl.Series(sorted(query_set)).implode()))
+                               .filter(pl.col("entity_id").is_in(query_series.implode()))
                                .get_column("entity_id").sort())
-            parts: list[pl.DataFrame] = []
+            # Vectorised once per country, not once per block: this used to transform
+            # the whole country inside the block loop, ~8 times over for India.
+            matrices = country_matrices(frame, vecs)
+            safe = quote(country, safe="") or "_empty"
+            part_meta = {"config_hash": cfg.hash, "stage": "2", "split": split,
+                         "mode": mode, "country": country}
             kept = 0
+            written = 0
             for start in range(0, country_queries.len(), chunk):
                 block_ids = country_queries.slice(start, chunk)
                 pairs = _pair_frame(cfg, split, country,
@@ -306,29 +356,40 @@ def run(cfg, split: str, mode: str) -> dict:
                 if not pairs.height:
                     continue
                 merged = merge_candidates(
-                    _with_cosines(pairs, frame, vecs, cfg, country), cfg)
-                parts.append(merged)
+                    _with_cosines(pairs, frame, matrices, cfg, country), cfg)
+                # Each block is written as it is finished. Accumulating them and
+                # concatenating at the end held one whole country in RAM -- India is
+                # ~50M candidate rows, several GB, and `pl.concat` needs the inputs and
+                # the result alive at once. Blocks are disjoint s1_id ranges taken in
+                # ascending order, so per-block files are globally sorted by s1_id even
+                # though no reader relies on that: every reader sorts explicitly.
+                write_parquet(merged.sort("s1_id", "final_rank"),
+                              target / f"country={safe}" / f"part_{written:05d}.parquet",
+                              metadata=part_meta)
+                written += 1
                 kept += merged.height
+                del pairs, merged
 
-            out = (pl.concat(parts) if parts
-                   else pl.DataFrame(schema={c: t for c, t in zip(
-                       CANDIDATE_COLUMNS,
-                       [pl.String, pl.String, pl.Int8, pl.String, pl.Float32, pl.Float32,
-                        pl.Float32, pl.Int32, pl.Int32, pl.Int32, pl.Boolean, pl.Int32,
-                        pl.Int32])}))
-            safe = quote(country, safe="") or "_empty"
-            write_parquet(out.sort("s1_id", "final_rank"),
-                          target / f"country={safe}" / "part.parquet",
-                          metadata={"config_hash": cfg.hash, "stage": "2",
-                                    "split": split, "mode": mode, "country": country})
+            if not written:
+                # A country with no candidates still needs one file: the readers glob
+                # for parquet under the directory, and an empty directory would make
+                # them fail to find a schema rather than return no rows.
+                write_parquet(
+                    pl.DataFrame(schema={c: t for c, t in zip(
+                        CANDIDATE_COLUMNS,
+                        [pl.String, pl.String, pl.Int8, pl.String, pl.Float32,
+                         pl.Float32, pl.Float32, pl.Int32, pl.Int32, pl.Int32,
+                         pl.Boolean, pl.Int32, pl.Int32])}),
+                    target / f"country={safe}" / "part_00000.parquet", metadata=part_meta)
             metrics["countries"][country] = {
                 "queries": country_queries.len(), "candidates": kept,
+                "parts": max(written, 1),
                 "mean_per_s1": round(kept / max(country_queries.len(), 1), 2)}
             total += kept
-            del frame, vecs, parts, out
+            del frame, vecs, matrices
 
     metrics["candidates"] = total
-    metrics["mean_per_s1"] = round(total / max(len(query_set), 1), 2)
+    metrics["mean_per_s1"] = round(total / max(query_series.len(), 1), 2)
     if split == "test":
         metrics["tsv"] = write_candidate_tsv(cfg, split)
     return metrics
@@ -346,7 +407,7 @@ def write_candidate_tsv(cfg, split: str) -> dict:
 
     all_s1 = (pl.scan_parquet(Path(cfg.paths.artifacts) / split / "norm.parquet")
               .filter(pl.col("source") == 1).select("entity_id").sort("entity_id"))
-    lists = (pl.scan_parquet(candidates_dir(cfg, split) / "**/part.parquet")
+    lists = (pl.scan_parquet(candidates_dir(cfg, split) / "**/*.parquet")
              .sort("s1_id", "final_rank")
              .group_by("s1_id", maintain_order=True)
              .agg(pl.col("cand_id").str.join(","))
@@ -356,6 +417,12 @@ def write_candidate_tsv(cfg, split: str) -> dict:
                      pl.col("cand_id").fill_null("").alias("candidate_entity_ids"))
              .sort("source1_entity_id")
              .collect(engine="streaming"))
-    frame.write_csv(path, separator="\t")
+    # quote_style="never": the default quotes an empty field as a literal two-byte `""`,
+    # and the validator reads that as one candidate id `""`, which carries neither an
+    # S2- nor an S3- prefix and fails the whole submission. Every S1 in a country with
+    # no pool records, and every S1 whose name_core normalised to empty, takes that
+    # path. Safe to disable: ids are S2-/S3- prefixed tokens with no tab, comma or
+    # quote in them.
+    frame.write_csv(path, separator="\t", quote_style="never")
     non_empty = int((frame.get_column("candidate_entity_ids").str.len_chars() > 0).sum())
     return {"path": str(path), "rows": frame.height, "non_empty": non_empty}

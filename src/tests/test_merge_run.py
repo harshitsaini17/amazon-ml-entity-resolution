@@ -19,8 +19,8 @@ from src.stage2_merge import CANDIDATE_COLUMNS, candidates_dir
 from src.stage2_merge import run as merge_run
 from src.stage2_search import run as search_run
 
-# Two countries, one absent from any label file, so no code path can assume a country
-# was known in advance. S1-4 has no address at all.
+# Countries are an open set, so the fixture covers the cases the requirement names
+# rather than two well-behaved ones. S1-4 has no address at all.
 _ROWS = [
     ("S1-1", 1, "us",     "acme traders",    "12 mg road",       "clear"),
     ("S1-2", 1, "us",     "beta foods",      "9 park ave",       "clear"),
@@ -34,8 +34,21 @@ _ROWS = [
     ("S3-2", 3, "us",     "zeta metals",     "88 industrial",    "clear"),
     ("S3-3", 3, "france", "gamma",           "3 rue paix",       "clear"),
 ]
+# Written to the test split only, so a country can exist in one split and not the other
+# -- the real case is France, which the test split has and train does not.
+#   japan: an S1 with NO pool record anywhere in its country, so its candidate list comes
+#          out empty. That is the row that makes the validator reject a quoted empty
+#          field, and without it the "including empties" test never saw an empty list.
+#   "":    the empty-string country, which iter_countries includes and part_path has a
+#          dedicated `_empty` branch for.
+_TEST_ONLY_ROWS = [
+    ("S1-5", 1, "japan", "kappa kk",    "1 chome",       "clear"),
+    ("S1-6", 1, "",      "omega ltd",   "5 high st",     "clear"),
+    ("S2-6", 2, "",      "omega limited", "5 high street", "clear"),
+]
 _S1_IDS = [r[0] for r in _ROWS if r[1] == 1]
 _POOL_IDS = [r[0] for r in _ROWS if r[1] != 1]
+_TEST_S1_IDS = _S1_IDS + [r[0] for r in _TEST_ONLY_ROWS if r[1] == 1]
 
 
 @pytest.fixture
@@ -56,7 +69,7 @@ def cfg(tmp_path, monkeypatch):
     for split in ("train", "test"):
         adir = Path(conf.paths.artifacts) / split
         adir.mkdir(parents=True)
-        pl.DataFrame(_ROWS, orient="row",
+        pl.DataFrame(_ROWS + (_TEST_ONLY_ROWS if split == "test" else []), orient="row",
                      schema={"entity_id": pl.String, "source": pl.Int8,
                              "country": pl.String, "name_core": pl.String,
                              "address_norm": pl.String, "addr_tier": pl.String}
@@ -72,7 +85,7 @@ def cfg(tmp_path, monkeypatch):
 
 
 def _candidates(cfg, split: str) -> pl.DataFrame:
-    return pl.read_parquet(candidates_dir(cfg, split) / "**/part.parquet").sort(
+    return pl.read_parquet(candidates_dir(cfg, split) / "**/*.parquet").sort(
         "s1_id", "final_rank")
 
 
@@ -92,7 +105,7 @@ def test_config_hash_and_mode_are_stamped_in_parquet_metadata(cfg):
     """G2.4 compares train and test candidate hashes, so the hash has to be recorded
     next to the data rather than only in a report."""
     _both(cfg)
-    for part in candidates_dir(cfg, "train").glob("country=*/part.parquet"):
+    for part in candidates_dir(cfg, "train").glob("country=*/*.parquet"):
         meta = read_parquet_metadata(part)
         assert meta["config_hash"] == cfg.hash
         assert meta["mode"] == "full" and meta["split"] == "train"
@@ -206,11 +219,16 @@ def test_rerunning_the_merge_is_byte_identical(cfg):
     def digest():
         return {str(p.relative_to(candidates_dir(cfg, "train"))):
                 hashlib.md5(p.read_bytes()).hexdigest()
-                for p in sorted(candidates_dir(cfg, "train").rglob("part.parquet"))}
+                for p in sorted(candidates_dir(cfg, "train").rglob("*.parquet"))}
 
     first = digest()
     merge_run(cfg, "train", "full")
-    assert digest() == first and len(first) == 2
+    # query_chunk_rows is 2 in this fixture, and train has 3 us queries and 1 france, so
+    # us writes two blocks and france one. Blocks are written as they finish rather than
+    # concatenated, so the file count is part of the contract now: if block splitting
+    # changes, this says so instead of silently passing.
+    assert digest() == first
+    assert len(first) == 3
 
 
 def test_a_stale_country_partition_is_removed(cfg):
@@ -234,15 +252,20 @@ def test_test_split_writes_one_tsv_row_per_s1_including_empties(cfg):
     path = Path(cfg.paths.output) / "candidate_pairs.tsv"
     lines = path.read_text().rstrip("\n").split("\n")
     assert lines[0] == "source1_entity_id\tcandidate_entity_ids"
-    assert len(lines) == 1 + len(_S1_IDS)
-    assert metrics["tsv"]["rows"] == len(_S1_IDS)
+    assert len(lines) == 1 + len(_TEST_S1_IDS)
+    assert metrics["tsv"]["rows"] == len(_TEST_S1_IDS)
+    empties = 0
     for line in lines[1:]:
         s1, _tab, rest = line.partition("\t")
-        assert s1 in _S1_IDS
+        empties += not rest
+        assert s1 in _TEST_S1_IDS
         assert '"' not in rest and " " not in rest
         ids = rest.split(",") if rest else []
         assert len(ids) == len(set(ids))                      # no duplicates in a list
         assert all(i.startswith(("S2-", "S3-")) for i in ids)
+    # S1-5 is in japan, which has no pool record, so it must be one of them. Without an
+    # empty row here the assertions above never exercise the case the validator rejects.
+    assert empties >= 1
 
 
 def test_tsv_lists_the_best_candidate_first(cfg):

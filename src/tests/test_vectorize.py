@@ -188,3 +188,20 @@ def test_iter_countries_is_sorted_and_distinct(tmp_path):
             artifacts = str(tmp_path)
 
     assert iter_countries(Cfg, "train") == ["", "india", "us"]
+
+
+def test_transforming_no_rows_returns_an_empty_matrix_of_the_right_width():
+    """A country can have S1 records and no pool records, or the reverse, because the
+    country set is open. sklearn's transform raises on a zero-row input, so without this
+    the whole search stage dies on such a country rather than returning no candidates.
+    The width has to be right: the combined space hstacks two of these, and the search
+    reads the transposed pool's shape[1] to decide there is nothing to search.
+    """
+    v = fit_country_vectorizers(NAMES, ADDRS, C)
+    n, a = v.transform_name([]), v.transform_addr([])
+    assert n.shape == (0, v.name_features) and n.nnz == 0
+    assert a.shape == (0, v.addr_features) and a.nnz == 0
+    comb = v.transform_combined([], [], [])
+    assert comb.shape == (0, v.name_features + v.addr_features)
+    # The transpose the search actually performs must report zero searchable columns.
+    assert comb.T.tocsr().shape == (v.name_features + v.addr_features, 0)

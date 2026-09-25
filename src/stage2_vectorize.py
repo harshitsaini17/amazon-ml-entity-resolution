@@ -71,6 +71,13 @@ class CountryVectorizers:
         return "hashing" if "hashing" in (self.name_backend, self.addr_backend) else "tfidf"
 
     @staticmethod
+    def _n_features(vec: _Fitted) -> int:
+        """Column count of the space `vec` maps into."""
+        if isinstance(vec, tuple):
+            return int(vec[0].n_features)
+        return len(vec.vocabulary_)
+
+    @staticmethod
     def _tx(vec: _Fitted, texts: Sequence[str | None]) -> sp.csr_matrix:
         """Transform and L2-normalize.
 
@@ -78,6 +85,15 @@ class CountryVectorizers:
         and calling `.transform` on it raises AttributeError.
         """
         raw = _texts(texts)
+        if not raw:
+            # sklearn's transform rejects a zero-row input outright, so the shape has to
+            # be built here. This is not a hypothetical: countries are an open set, and
+            # a country can hold S1 records with no pool records (or the reverse) in
+            # either split. Returning the right *width* is what matters -- the combined
+            # space hstacks two of these, and the search transposes one and reads
+            # shape[1] to decide there is nothing to search.
+            return sp.csr_matrix(
+                (0, CountryVectorizers._n_features(vec)), dtype=np.float32)
         if isinstance(vec, tuple):
             hashing, tfidf = vec
             m = tfidf.transform(hashing.transform(raw))
