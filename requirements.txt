@@ -1,0 +1,14 @@
+# Direct imports of src/. Exact versions installed under Python 3.11.16.
+# The full resolved set, including transitive pins, is in requirements.lock.txt.
+polars==1.44.2
+duckdb==1.5.5
+scikit-learn==1.9.1
+sparse-dot-topn==1.2.0
+rapidfuzz==3.14.6
+pyarrow==25.0.1
+psutil==7.2.2
+PyYAML==6.0.3
+pytest==9.1.1
+# Numerics pinned explicitly: they change cosine and AUC values.
+numpy==2.4.6
+scipy==1.17.1

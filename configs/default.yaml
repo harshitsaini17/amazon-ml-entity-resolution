@@ -1,0 +1,80 @@
+# All tunables live here; src/ holds no magic numbers.
+seed: 42
+
+paths:
+  dataset: dataset
+  artifacts: artifacts
+  reports: reports
+  output: output
+
+ingest:
+  separator: "\t"
+  encoding: utf8-lossy
+  # A business may literally be called "NA" or "None": only a truly empty field is missing.
+  null_values: []
+  expected_rows:
+    train: {source1: 2206822, source2: 5034617, source3: 5285604, ground_truth: 2206822}
+    test: {source1: 1732545, source2: 4887274, source3: 5082317}
+
+split:
+  val_modulus: 100
+  val_threshold: 10            # md5(entity_id) % 100 < 10 -> val
+  # Stage 2 runs on all val S1 plus this many randomly sampled fit S1 (seed 42),
+  # not all 2.2M, to fit the machine. Same code and config as test, so H7 holds.
+  fit_sample_size: 400000
+
+dev:
+  n_queries: 50000
+  pool_sample_frac: 0.25
+
+stage1:
+  # Combining marks are stripped only after a Latin base letter. Indic vowel signs
+  # are meaning-bearing, not accents: see reports/script_profile.md.
+  mark_stripping: latin_only
+  name_abbrev: {corporation: corp, limited: ltd, private: pvt, company: co, incorporated: inc}
+  addr_abbrev: {road: rd, street: st, avenue: ave, av: ave, boulevard: blvd, bd: blvd,
+                lane: ln, building: bldg, near: near, nr: near, opposite: opp, opp: opp}
+  landmark_words: [near, opp, behind, beside, next, adjacent, facing, front, pres, cote, face, derriere]
+  suffix:
+    min_count: 50
+    min_share: 0.0005          # max(50, 0.05% of the country's names)
+    max_tail_tokens: 3
+    max_head_tokens: 2
+    droppability_min: 0.3      # labeled countries
+    unlabeled_max_chars_per_token: 5
+    unlabeled_min_distinct_heads: 20
+  tier:
+    vague_max_content_tokens: 3
+    clear_min_content_tokens: 3
+    clear_min_content_tokens_no_postcode: 5
+
+stage2:
+  ngram_range: [3, 3]
+  analyzer: char_wb
+  min_df: 2
+  k_name: 50
+  k_addr: 50
+  k_comb: 50
+  k_reverse: 5
+  k_total: 100
+  hard_cap: 150
+  keep_top_per_retriever: 10
+  query_chunk_rows: 100000
+  hashing_fallback_features: 4194304    # 2^22
+  vocab_max_features: 2000000           # switch to HashingVectorizer above this
+  threads: 12
+  # An empty address forces a zero address block, so a combined cosine could never
+  # exceed 0.5 and would penalise every empty-address entity. For those pairs
+  # cos_comb falls back to cos_name.
+  empty_addr_comb_fallback: name
+
+stage2b:
+  grid: {t_min: 0.30, t_max: 0.95, t_step: 0.025}
+  alpha_values: [0.80, 0.90, 0.95]
+
+gates:
+  g1_2_max_empty_core_share: 0.005
+  g1_3_auc_tolerance: 0.002
+  g1_4_min_same_country_share: 0.999
+  g2_2_recall_pass: 0.97
+  g2_2_recall_warn: 0.95
