@@ -1,0 +1,31 @@
+{
+  "addr_tier": {
+    "clear": 10557186,
+    "empty": 344883,
+    "partial": 1576058,
+    "vague": 48913
+  },
+  "affixes": {
+    "by_rule": {
+      "labeled": 1169
+    },
+    "candidates": 1169,
+    "countries": 2,
+    "countries_by_rule": {
+      "labeled": 2
+    },
+    "droppable": 849,
+    "label_source": "train"
+  },
+  "config_hash": "ba9aec6fbe1b",
+  "countries": 2,
+  "empty_core": 0,
+  "label_pairs": 7638365,
+  "labeled_countries": 2,
+  "mode": "full",
+  "rows": 12527040,
+  "rows_in": 12527040,
+  "split": "train",
+  "strip_cap_residual": 1266,
+  "stripped": 10335958
+}

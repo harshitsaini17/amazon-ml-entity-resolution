@@ -8,3 +8,6 @@ output/*.tsv
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# Transient run logs from background full-mode runs; metrics live in reports/
+logs/
