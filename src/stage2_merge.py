@@ -79,18 +79,31 @@ def _validate_ranks(hits: pl.DataFrame) -> None:
                     f"(rank 1 is the best hit)")
 
 
-def merge_candidates(hits: pl.DataFrame, cfg) -> pl.DataFrame:
+def merge_candidates(hits: pl.DataFrame, cfg,
+                     stats: dict | None = None) -> pl.DataFrame:
     """Deduplicate, protect, cap and rank one or more S1 entities' hits.
 
     `hits` carries one row per (retriever, pair) with that retriever's rank set and the
     others null. Pairs found by several retrievers are unioned, keeping every
     retriever's rank: the provenance is what lets Phase B re-evaluate smaller k values
     from stored ranks instead of searching again.
+
+    `stats`, when given, accumulates how often the hard cap bound. This is the one stage
+    where a dropped pair is unrecoverable, so the cap should be counted rather than
+    assumed harmless: R4 runs pool -> S1 at k_reverse, so a generic S1 name can be a
+    top-k reverse hit for thousands of pool records and the protected set alone can
+    exceed hard_cap. Counting is not the same as tolerating -- if these numbers are
+    large, keep_top_per_retriever and hard_cap need revisiting, and nothing else in the
+    pipeline would reveal that.
     """
     _validate_ranks(hits)
     keep_top = int(cfg.stage2.keep_top_per_retriever)
     k_total = int(cfg.stage2.k_total)
     hard_cap = int(cfg.stage2.hard_cap)
+
+    if stats is not None:
+        stats.setdefault("n_s1_truncated_by_hard_cap", 0)
+        stats.setdefault("n_protected_dropped", 0)
 
     if not hits.height:
         schema = {c: t for c, t in zip(hits.columns, hits.dtypes)}
@@ -100,6 +113,8 @@ def merge_candidates(hits: pl.DataFrame, cfg) -> pl.DataFrame:
     # One row per pair. min() over ranks ignores nulls, so a pair found by R1 at rank 4
     # and R2 at rank 9 keeps both; cosines are identical across a pair's rows, so first()
     # is exact rather than a choice.
+    # `_pair_frame` has already done this coalescing for the on-disk path, where it is a
+    # no-op; it is repeated because the unit-test path feeds long frames in directly.
     merged = (hits.group_by("s1_id", "cand_id")
               .agg(pl.col("cand_source").first(), pl.col("country").first(),
                    pl.col("cos_name").first(), pl.col("cos_addr").first(),
@@ -124,12 +139,18 @@ def merge_candidates(hits: pl.DataFrame, cfg) -> pl.DataFrame:
     # k_total. Protection can push an S1 past k_total, which G2.3 allows and hard_cap
     # bounds.
     n_protected = pl.col("_protected").sum().over("s1_id")
-    kept = (ranked.filter(pl.col("_protected")
-                          | (pl.col("_fill_pos") <= (k_total - n_protected)))
-            # hard_cap is the last word, and applies to protected pairs too: an S1 with
-            # more R4 hits than the cap still has to fit the documented maximum.
-            .with_columns(_pos=pl.int_range(pl.len(), dtype=pl.Int32).over("s1_id") + 1)
-            .filter(pl.col("_pos") <= hard_cap))
+    filled = (ranked.filter(pl.col("_protected")
+                            | (pl.col("_fill_pos") <= (k_total - n_protected)))
+              .with_columns(_pos=pl.int_range(pl.len(), dtype=pl.Int32).over("s1_id") + 1))
+    # hard_cap is the last word, and applies to protected pairs too: an S1 with more R4
+    # hits than the cap still has to fit the documented maximum.
+    kept = filled.filter(pl.col("_pos") <= hard_cap)
+    if stats is not None:
+        # Counts are summed across calls. Blocks are disjoint s1_id ranges, so no S1
+        # spans two calls and n_unique cannot double-count one entity.
+        over = filled.filter(pl.col("_pos") > hard_cap)
+        stats["n_s1_truncated_by_hard_cap"] += over.get_column("s1_id").n_unique()
+        stats["n_protected_dropped"] += int(over.get_column("_protected").sum())
 
     return (kept.with_columns(final_rank=pl.col("_pos"))
             .drop("_protected", "_fill_pos", "_pos")
@@ -345,6 +366,7 @@ def run(cfg, split: str, mode: str) -> dict:
                          "mode": mode, "country": country}
             kept = 0
             written = 0
+            cap_stats: dict = {}
             for start in range(0, country_queries.len(), chunk):
                 block_ids = country_queries.slice(start, chunk)
                 pairs = _pair_frame(cfg, split, country,
@@ -356,7 +378,7 @@ def run(cfg, split: str, mode: str) -> dict:
                 if not pairs.height:
                     continue
                 merged = merge_candidates(
-                    _with_cosines(pairs, frame, matrices, cfg, country), cfg)
+                    _with_cosines(pairs, frame, matrices, cfg, country), cfg, cap_stats)
                 # Each block is written as it is finished. Accumulating them and
                 # concatenating at the end held one whole country in RAM -- India is
                 # ~50M candidate rows, several GB, and `pl.concat` needs the inputs and
@@ -384,7 +406,8 @@ def run(cfg, split: str, mode: str) -> dict:
             metrics["countries"][country] = {
                 "queries": country_queries.len(), "candidates": kept,
                 "parts": max(written, 1),
-                "mean_per_s1": round(kept / max(country_queries.len(), 1), 2)}
+                "mean_per_s1": round(kept / max(country_queries.len(), 1), 2),
+                **cap_stats}
             total += kept
             del frame, vecs, matrices
 
