@@ -1,0 +1,28 @@
+{
+  "config_hash": "c02ea9c3092b",
+  "files": {
+    "source1": {
+      "malformed_rows": 0,
+      "replaced_chars": 0,
+      "rows": 1732544,
+      "rows_expected": 1732545,
+      "rows_parquet": 1732544
+    },
+    "source2": {
+      "malformed_rows": 0,
+      "replaced_chars": 0,
+      "rows": 4887273,
+      "rows_expected": 4887274,
+      "rows_parquet": 4887273
+    },
+    "source3": {
+      "malformed_rows": 0,
+      "replaced_chars": 0,
+      "rows": 5082316,
+      "rows_expected": 5082317,
+      "rows_parquet": 5082316
+    }
+  },
+  "mode": "full",
+  "split": "test"
+}

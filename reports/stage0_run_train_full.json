@@ -1,0 +1,41 @@
+{
+  "config_hash": "c02ea9c3092b",
+  "files": {
+    "ground_truth": {
+      "duplicate_in_list": 0,
+      "links": 7638365,
+      "raw_link_rows": 7638365,
+      "rows": 2206821,
+      "rows_expected": 2206822,
+      "s1_targets": 0,
+      "singletons": 123247
+    },
+    "source1": {
+      "malformed_rows": 0,
+      "replaced_chars": 0,
+      "rows": 2206821,
+      "rows_expected": 2206822,
+      "rows_parquet": 2206821
+    },
+    "source2": {
+      "malformed_rows": 0,
+      "replaced_chars": 0,
+      "rows": 5034616,
+      "rows_expected": 5034617,
+      "rows_parquet": 5034616
+    },
+    "source3": {
+      "malformed_rows": 0,
+      "replaced_chars": 0,
+      "rows": 5285603,
+      "rows_expected": 5285604,
+      "rows_parquet": 5285603
+    }
+  },
+  "mode": "full",
+  "split": "train",
+  "split_counts": {
+    "fit": 1986817,
+    "val": 220004
+  }
+}

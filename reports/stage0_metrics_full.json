@@ -1,0 +1,388 @@
+{
+  "config_hash": "c02ea9c3092b",
+  "mode": "full",
+  "pool.ratio": {
+    "test": 5.7543,
+    "train": 4.6765
+  },
+  "stage": 0,
+  "test": {
+    "country.values": {
+      "source1": {
+        "France": 259452,
+        "India": 809986,
+        "US": 663106
+      },
+      "source1_distinct": 3,
+      "source1_empty": 0,
+      "source2": {
+        "France": 703378,
+        "India": 2312565,
+        "US": 1871330
+      },
+      "source2_distinct": 3,
+      "source2_empty": 0,
+      "source3": {
+        "France": 731615,
+        "India": 2405000,
+        "US": 1945701
+      },
+      "source3_distinct": 3,
+      "source3_empty": 0
+    },
+    "dups": {
+      "source2": {
+        "duplicate_groups": 21909,
+        "largest_group": 5,
+        "records_in_duplicate_groups": 44550
+      },
+      "source3": {
+        "duplicate_groups": 15861,
+        "largest_group": 4,
+        "records_in_duplicate_groups": 32154
+      }
+    },
+    "fields": {
+      "source1": [
+        {
+          "addr_chars_p50": 76.0,
+          "addr_empty_rate": 0.0,
+          "addr_has_5_6_digit_group": 0.003573,
+          "addr_has_digit": 0.912655,
+          "country": "India",
+          "n": 809986,
+          "name_chars_p50": 27.0,
+          "name_empty_rate": 0.0,
+          "non_ascii_share": 0.000574
+        },
+        {
+          "addr_chars_p50": 34.0,
+          "addr_empty_rate": 0.0,
+          "addr_has_5_6_digit_group": 0.11065,
+          "addr_has_digit": 0.999998,
+          "country": "US",
+          "n": 663106,
+          "name_chars_p50": 22.0,
+          "name_empty_rate": 0.0,
+          "non_ascii_share": 0.0
+        },
+        {
+          "addr_chars_p50": 48.0,
+          "addr_empty_rate": 0.0,
+          "addr_has_5_6_digit_group": 0.004301,
+          "addr_has_digit": 0.995803,
+          "country": "France",
+          "n": 259452,
+          "name_chars_p50": 19.0,
+          "name_empty_rate": 0.0,
+          "non_ascii_share": 0.389286
+        }
+      ],
+      "source2": [
+        {
+          "addr_chars_p50": 69.0,
+          "addr_empty_rate": 0.022816,
+          "addr_has_5_6_digit_group": 0.011866,
+          "addr_has_digit": 0.930317,
+          "country": "India",
+          "n": 2312565,
+          "name_chars_p50": 28.0,
+          "name_empty_rate": 0.0,
+          "non_ascii_share": 0.447747
+        },
+        {
+          "addr_chars_p50": 32.0,
+          "addr_empty_rate": 0.029448,
+          "addr_has_5_6_digit_group": 0.12353,
+          "addr_has_digit": 0.920543,
+          "country": "US",
+          "n": 1871330,
+          "name_chars_p50": 24.0,
+          "name_empty_rate": 0.0,
+          "non_ascii_share": 0.062504
+        },
+        {
+          "addr_chars_p50": 41.0,
+          "addr_empty_rate": 0.030619,
+          "addr_has_5_6_digit_group": 0.005329,
+          "addr_has_digit": 0.931483,
+          "country": "France",
+          "n": 703378,
+          "name_chars_p50": 20.0,
+          "name_empty_rate": 0.0,
+          "non_ascii_share": 0.424002
+        }
+      ],
+      "source3": [
+        {
+          "addr_chars_p50": 59.0,
+          "addr_empty_rate": 0.024632,
+          "addr_has_5_6_digit_group": 0.010874,
+          "addr_has_digit": 0.91879,
+          "country": "India",
+          "n": 2405000,
+          "name_chars_p50": 28.0,
+          "name_empty_rate": 0.0,
+          "non_ascii_share": 0.367501
+        },
+        {
+          "addr_chars_p50": 39.0,
+          "addr_empty_rate": 0.02843,
+          "addr_has_5_6_digit_group": 0.123278,
+          "addr_has_digit": 0.929185,
+          "country": "US",
+          "n": 1945701,
+          "name_chars_p50": 24.0,
+          "name_empty_rate": 0.0,
+          "non_ascii_share": 0.063967
+        },
+        {
+          "addr_chars_p50": 41.0,
+          "addr_empty_rate": 0.029443,
+          "addr_has_5_6_digit_group": 0.005502,
+          "addr_has_digit": 0.933848,
+          "country": "France",
+          "n": 731615,
+          "name_chars_p50": 20.0,
+          "name_empty_rate": 0.0,
+          "non_ascii_share": 0.421476
+        }
+      ]
+    },
+    "files": {
+      "source1": {
+        "malformed_rows": 0,
+        "replaced_chars": 0,
+        "rows": 1732544,
+        "rows_expected": 1732545,
+        "rows_parquet": 1732544
+      },
+      "source2": {
+        "malformed_rows": 0,
+        "replaced_chars": 0,
+        "rows": 4887273,
+        "rows_expected": 4887274,
+        "rows_parquet": 4887273
+      },
+      "source3": {
+        "malformed_rows": 0,
+        "replaced_chars": 0,
+        "rows": 5082316,
+        "rows_expected": 5082317,
+        "rows_parquet": 5082316
+      }
+    },
+    "id_integrity": {
+      "cross_file_ids": 0,
+      "duplicate_ids": 0,
+      "total_violations": 0,
+      "wrong_prefix": 0
+    }
+  },
+  "train": {
+    "country.cross_pair_examples": [],
+    "country.cross_pair_share": {
+      "normalized_differs": 0,
+      "normalized_differs_share": 0.0,
+      "pairs": 7638365,
+      "raw_differs": 0,
+      "raw_differs_share": 0.0
+    },
+    "country.values": {
+      "source1": {
+        "India": 883188,
+        "US": 1323633
+      },
+      "source1_distinct": 2,
+      "source1_empty": 0,
+      "source2": {
+        "India": 2017799,
+        "US": 3016817
+      },
+      "source2_distinct": 2,
+      "source2_empty": 0,
+      "source3": {
+        "India": 2115547,
+        "US": 3170056
+      },
+      "source3_distinct": 2,
+      "source3_empty": 0
+    },
+    "dups": {
+      "source2": {
+        "duplicate_groups": 25060,
+        "largest_group": 5,
+        "records_in_duplicate_groups": 50933
+      },
+      "source3": {
+        "duplicate_groups": 18381,
+        "largest_group": 4,
+        "records_in_duplicate_groups": 37241
+      }
+    },
+    "fields": {
+      "source1": [
+        {
+          "addr_chars_p50": 34.0,
+          "addr_empty_rate": 0.0,
+          "addr_has_5_6_digit_group": 0.110748,
+          "addr_has_digit": 0.999999,
+          "country": "US",
+          "n": 1323633,
+          "name_chars_p50": 22.0,
+          "name_empty_rate": 0.0,
+          "non_ascii_share": 0.0
+        },
+        {
+          "addr_chars_p50": 76.0,
+          "addr_empty_rate": 0.0,
+          "addr_has_5_6_digit_group": 0.003802,
+          "addr_has_digit": 0.912775,
+          "country": "India",
+          "n": 883188,
+          "name_chars_p50": 27.0,
+          "name_empty_rate": 0.0,
+          "non_ascii_share": 0.000627
+        }
+      ],
+      "source2": [
+        {
+          "addr_chars_p50": 32.0,
+          "addr_empty_rate": 0.036834,
+          "addr_has_5_6_digit_group": 0.120972,
+          "addr_has_digit": 0.901974,
+          "country": "US",
+          "n": 3016817,
+          "name_chars_p50": 23.0,
+          "name_empty_rate": 0.0,
+          "non_ascii_share": 0.067032
+        },
+        {
+          "addr_chars_p50": 69.0,
+          "addr_empty_rate": 0.028668,
+          "addr_has_5_6_digit_group": 0.012226,
+          "addr_has_digit": 0.913165,
+          "country": "India",
+          "n": 2017799,
+          "name_chars_p50": 27.0,
+          "name_empty_rate": 0.0,
+          "non_ascii_share": 0.448259
+        }
+      ],
+      "source3": [
+        {
+          "addr_chars_p50": 39.0,
+          "addr_empty_rate": 0.035005,
+          "addr_has_5_6_digit_group": 0.120559,
+          "addr_has_digit": 0.912959,
+          "country": "US",
+          "n": 3170056,
+          "name_chars_p50": 23.0,
+          "name_empty_rate": 0.0,
+          "non_ascii_share": 0.068016
+        },
+        {
+          "addr_chars_p50": 60.0,
+          "addr_empty_rate": 0.0307,
+          "addr_has_5_6_digit_group": 0.011275,
+          "addr_has_digit": 0.900555,
+          "country": "India",
+          "n": 2115547,
+          "name_chars_p50": 27.0,
+          "name_empty_rate": 0.0,
+          "non_ascii_share": 0.365889
+        }
+      ]
+    },
+    "files": {
+      "ground_truth": {
+        "duplicate_in_list": 0,
+        "links": 7638365,
+        "raw_link_rows": 7638365,
+        "rows": 2206821,
+        "rows_expected": 2206822,
+        "s1_targets": 0,
+        "singletons": 123247
+      },
+      "source1": {
+        "malformed_rows": 0,
+        "replaced_chars": 0,
+        "rows": 2206821,
+        "rows_expected": 2206822,
+        "rows_parquet": 2206821
+      },
+      "source2": {
+        "malformed_rows": 0,
+        "replaced_chars": 0,
+        "rows": 5034616,
+        "rows_expected": 5034617,
+        "rows_parquet": 5034616
+      },
+      "source3": {
+        "malformed_rows": 0,
+        "replaced_chars": 0,
+        "rows": 5285603,
+        "rows_expected": 5285604,
+        "rows_parquet": 5285603
+      }
+    },
+    "flags": {
+      "one_owner_unsafe": false
+    },
+    "gt.links": 7638365,
+    "gt.match_hist": {
+      "a_0": 123247,
+      "a_1": 119157,
+      "a_2": 375212,
+      "a_3": 530841,
+      "a_4": 484115,
+      "c_5-9": 573678,
+      "d_10-19": 571,
+      "max": 11
+    },
+    "gt.multi_owner_ids": 0,
+    "gt.singletons": {
+      "count": 123247,
+      "n_entities": 2206821,
+      "share": 0.055848
+    },
+    "gt.source_mix": {
+      "both": 1776047,
+      "none": 123247,
+      "s2_only": 143029,
+      "s3_only": 164498
+    },
+    "gt_coverage": {
+      "duplicated_in_gt": 0,
+      "extra_in_gt": 0,
+      "missing_from_gt": 0,
+      "total_violations": 0
+    },
+    "gt_targets": {
+      "duplicate_in_list": 0,
+      "duplicate_in_list_reported": 0,
+      "duplicate_in_list_stored": 0,
+      "s1_targets": 0,
+      "total_violations": 0,
+      "unknown_targets": 0
+    },
+    "id_integrity": {
+      "cross_file_ids": 0,
+      "duplicate_ids": 0,
+      "total_violations": 0,
+      "wrong_prefix": 0
+    },
+    "pool.unowned_share": {
+      "source2": {
+        "records": 5034616,
+        "share": 0.266355,
+        "unowned": 1340997
+      },
+      "source3": {
+        "records": 5285603,
+        "share": 0.253681,
+        "unowned": 1340857
+      }
+    }
+  }
+}
