@@ -1,14 +1,17 @@
 # Stage 2 runtime projection (gate G2.5)
 
-**Status: G2.5 FAILS.** No setting measured brings a full Stage 2 search inside the
-26 Sep 14:00 IST time-box (~9.7 h remaining when this was written). The fastest
-*correct* configuration projects **~120 h**. The fastest configuration of any kind
-projects **~41 h**, and it gets there by degrading retrieval badly enough that it
-should not be adopted without a decision from outside this document.
+**Status: G2.5 FAILS, by a wide margin.** A full Stage 2 search projects **~299 h**
+unpruned. The most aggressive scope cut measured (train val only, R3 dropped) still
+projects **~113 h**. The time-box is 26 Sep 14:00 IST (~9.5 h from writing) and the
+deadline is 27 Sep 23:59 IST (~43 h). Nothing measured fits either.
+
+**The conclusion does not depend on the cost model.** The first version of this document
+used a linear-in-pool model and got 120 h unpruned; the refit below gets 299 h. Both
+exceed the deadline, so the scope question stands whichever is right.
 
 No full run has been started. See `reports/BLOCKERS.md`.
 
-## Correction to the previous version of this document
+## Correction 1: `max_df=0.1` is not free
 
 The previous version claimed `max_df=0.1` was nearly free:
 
@@ -43,6 +46,32 @@ free for name** (vocabulary unchanged, overlap 1.000) and costs address 7 terms 
 12,051 for a 23 % speedup at 0.962 overlap. It is the only pruning level measured that a
 recall gate might survive — but as the projection below shows, it does not save enough
 hours to matter.
+
+## Correction 2: the linear-in-pool model was wrong, and optimistic
+
+The previous version projected four of five groups linear in pool size from a single
+measured group (test/france), and flagged that as its weakest claim:
+
+> the model is untested above a 1.4 M pool, and it is the term that multiplies out to 74
+> of the 76 hours.
+
+It is now tested, on train/india (4.13 M pool, 2.88× france). It does not hold:
+
+| retriever | france ms/q | india ms/q | linear prediction | fitted exponent |
+|---|---|---|---|---|
+| R1 name | 5.635 | 13.83 | 16.2 | **0.85** (sublinear) |
+| R2 addr | 28.708 | **190.19** | 82.7 | **1.79** (near-quadratic) |
+| R3 comb | ~34 (est) | 206.41 | — | R1+R2 (204.02 measured) |
+
+**Address cost scales as pool^1.79.** Name is mildly sublinear, so names are fine; the
+whole runtime problem is one retriever. The mechanism: cost is driven by how many pool
+records share an n-gram with the query, and india's addresses repeat far more than
+france's, so each `char_wb` 3-gram touches proportionally more of a larger pool. Density
+compounds with size instead of staying fixed.
+
+R3 measuring 206.41 against R1+R2's 204.02 also confirms the `hstack` additivity the
+combined retriever assumes, which is why R3 is estimated as R1+R2 below rather than
+measured per group.
 
 ## Threads: a free 1.7× forward, and the reverse direction wants the opposite
 
@@ -86,60 +115,83 @@ neither is a lever:
   10 k), which retires my own worry that the 200-query calibration was pessimistic
   against a 100,000-row production chunk. It was not; the projections stand.
 
-## Projection, `max_df=0.1`, forward at 1 thread and reverse at 12
+## What R3 actually buys, measured against ground truth
 
-Forward cost per query scales with pool size (**12.22 ns per pool record** for R1+R2+R3
-combined). Reverse queries the pool against the S1 matrix, so its per-query cost scales
-with S1 size (**2.35 ns per S1 record**) and it runs over every pool record. Train query
-counts are val plus the approved 400,000 fit sample, apportioned by country.
+`scripts/probe_r3.py` on train/india val, 1,500 sampled queries, 5,153 truth links, all
+of them reachable in this country's pool (so no reachability ceiling distorts this):
 
-| split/country | queries | forward ms/q | forward h | reverse h | total |
+| retrieved by | recall_macro | recall_micro |
+|---|---|---|
+| R1 (name) | 0.3917 | 0.3938 |
+| R2 (addr) | 0.8187 | 0.8166 |
+| R3 (comb) | 0.7399 | 0.7440 |
+| R1+R2 | 0.8953 | 0.8921 |
+| **R1+R2+R3** | **0.9290** | **0.9276** |
+
+R3 contributes **183 of 5,153 true links that R1 and R2 both miss (+0.0355 recall)**, 143
+of them at rank ≤ `keep_top_per_retriever`, so protected from the cap. It helps on 11.0 %
+of queries. For that it costs **50.3 % of forward runtime.**
+
+So R3 is neither free nor worthless: dropping it halves Stage 2 and costs ~3.6 points of
+candidate recall, which propagates to every downstream F0.5 number. This is real recall
+against labels, not the `overlap@k` proxy used for `max_df`.
+
+Note also **address carries the recall** (0.817 alone vs name's 0.394) while being the
+retriever that scales near-quadratically. The expensive component and the valuable
+component are the same one, so there is no cheap trade hiding here.
+
+## Projection, refit, unpruned
+
+Forward = 2 × (name + addr), using the fitted exponents. Train rows show both the full
+approved query set (val + 400,000 fit sample) and val only.
+
+| split/country | pool | fwd ms/q | full | val only | val, no R3 |
 |---|---|---|---|---|---|
-| test/france | 259,452 | 17.53 | 1.26 | 0.24 | **1.51** (measured) |
-| test/india | 809,986 | 57.63 | 12.97 | 2.50 | 15.46 |
-| test/us | 663,106 | 46.63 | 8.59 | 1.65 | 10.24 |
-| train/india | 248,060 | 50.49 | 3.48 | 0.67 | 4.15 |
-| train/us | 371,944 | 75.58 | 7.81 | 1.50 | 9.31 |
-| **total** | | | **34.11** | **6.56** | **40.67 h** |
+| test/france | 1,434,993 | 68.7 | 5.0 h | 5.0 h | 2.5 h |
+| test/india | 4,717,565 | 512.7 | 115.4 h | 115.4 h | 57.7 h |
+| test/us | 3,817,031 | 355.8 | 65.5 h | 65.5 h | 32.8 h |
+| train/india | 4,133,346 | 408.0 | 28.1 h | 10.0 h | 5.0 h |
+| train/us | 6,186,873 | 821.1 | 84.8 h | 30.1 h | 15.1 h |
+| **total** | | | **298.8 h** | **225.9 h** | **113.0 h** |
 
-Test alone is 22.82 h; train alone is 17.85 h.
+Test is unavoidable — it is the submission. Test alone is 185.9 h, or 93.0 h without R3.
 
-**The same table without the damaging pruning is ~120 h** (forward ~114 h): the
-`max_df=1.0` field costs are 5.635 and 28.708 ms/q against 3.371 and 5.525 at 0.1.
-`max_df=0.3`, the only pruning level that survives the agreement check, lands near
-**~107 h** — it is measured per field but R3's combined cost at 0.3 is estimated by
-addition (name+addr nnz adds under `hstack`, which held at 0.1: 3.371+5.525=8.90 vs R3's
-measured 8.85), not measured directly.
+The exponents are fitted from two points, so treat the magnitude as indicative and the
+direction as established: super-linear address scaling is measured, not assumed, and
+train/us (6.2 M pool, the largest) is the least constrained cell in the table.
 
-Only the france row is measured end to end. The other four are projected linear in pool
-size from that single row. This remains the weakest part of the document — the model is
-untested above a 1.4 M pool and it multiplies out to 39 of the 41 hours.
+## What is left
 
-## What is left, and what it costs
+Ranked by hours removed. Every one of these trades measured recall or requires new code;
+none is free, which is the whole reason this document ends in a question.
 
-Ranked by hours saved, with what each one gives up:
+1. **Blocking or an inverted index: potentially an order of magnitude.** Every query
+   currently scores against all 4.7 M pool records of its country, and the near-quadratic
+   address scaling is a direct consequence. Restricting each query to pool records
+   sharing a rare n-gram (or a postcode / house-number key) attacks the actual mechanism
+   rather than trimming constants. This is the only option that plausibly closes a
+   100 h+ gap. It is new code with its own recall gate, and the recall cost is bounded by
+   nothing measured so far.
+2. **A cheaper address representation.** `char_wb` 3-grams on addresses generate the
+   density that costs 190 ms/query. A word-level analyzer, or a longer n-gram, cuts
+   nnz/row by a large factor. This is a config change measurable in minutes — but it
+   changes the field that carries most of the recall, so it needs the val gate to justify
+   it.
+3. **Drop R3: −50 %,** at −0.0355 recall_micro (measured above).
+4. **Train val only, dropping the approved 400,000 fit sample: −73 h.** The sample feeds
+   Phase B, which is out of Phase A scope; val alone keeps G2.1–G2.3 intact.
+5. **`max_df=0.3`: −20 % or so,** the only pruning level that survived the agreement
+   check (name overlap 1.000, addr 0.962/0.767 top-1).
 
-1. **Drop R3 (combined retriever): −17.2 h forward.** R3 is 50.5 % of forward cost
-   (8.85 of 17.53 ms/q). R1 and R2 already retrieve 50 each and the merge caps at
-   `k_total=100` of 150, so R3's marginal contribution after capping may be small — but
-   "may be" is the problem: this is measurable against train val ground truth and has not
-   been measured. Unlike `max_df`, it can be settled with real recall rather than a proxy.
-2. **Train val only, dropping the 400,000 fit sample: −8.7 h** (train 17.85 → 4.77 h).
-   The fit sample exists to supply a Phase B training set; Phase B is explicitly out of
-   Phase A scope. The recall gates need only val, which keeps G2.1–G2.3 intact.
-3. **Blocking / inverted index: potentially an order of magnitude.** Every forward query
-   currently scores against all 4.7 M pool records of its country. This is an
-   architecture change, not tuning, and it trades recall for time in a way no
-   measurement here bounds.
-
-Options 1 and 2 together bring test + train val to roughly **16 h at `max_df=0.1`**, or
-roughly **50 h unpruned** — still outside the time-box either way.
+3 + 4 + 5 together reach roughly **90 h**, still twice the deadline. Only option 1 or 2
+changes the order of magnitude.
 
 ## Gate decision
 
-G2.5 is not met and under gate discipline no full run starts. The tuning space is now
-measured rather than assumed: `k`, threshold and batch size are empty, threads is already
-spent, and `max_df` is the only large knob left — and it is the one that damages
-retrieval. What remains are scope reductions (drop a retriever, drop the fit sample) and
-an architecture change, all of which trade measured recall for hours. That trade is not
-mine to make silently.
+G2.5 is not met and under gate discipline no full run starts. The tuning space is
+measured and exhausted: `k`, similarity threshold and batch size are flat, threads is
+already spent, `max_df` damages retrieval, and the cost is concentrated in the one
+retriever that also carries the recall. What remains is an architecture change (blocking)
+or a representation change for addresses, either of which needs its own recall gate, plus
+scope cuts whose recall cost is now quantified. Every remaining option trades measured
+recall or adds unvalidated code, so the choice is not mine to make silently.

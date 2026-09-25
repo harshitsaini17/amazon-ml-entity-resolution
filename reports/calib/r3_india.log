@@ -1,0 +1,47 @@
+=== probe_r3 train/india n=1500 k=50 threads=1 keep_top=10 ===
+/home/vashu/workspace/hackathone/amazon-ml/business_entity_resolution/scripts/probe_r3.py:105: DeprecationWarning: `is_in` with a collection of the same datatype is ambiguous and deprecated.
+Please use `implode` to return to previous behavior.
+
+See https://github.com/pola-rs/polars/issues/22149 for more information.
+  queries = (s1.filter(pl.col("entity_id").is_in(val))
+/home/vashu/workspace/hackathone/amazon-ml/business_entity_resolution/scripts/probe_r3.py:109: DeprecationWarning: `is_in` with a collection of the same datatype is ambiguous and deprecated.
+Please use `implode` to return to previous behavior.
+
+See https://github.com/pola-rs/polars/issues/22149 for more information.
+  print(f"pool={pool.height:,}  val S1 in country={s1.filter(pl.col('entity_id').is_in(val)).height:,}"
+pool=4,133,346  val S1 in country=87,959  sampled=1,500  rss=2.25GB
+/home/vashu/workspace/hackathone/amazon-ml/business_entity_resolution/scripts/probe_r3.py:115: DeprecationWarning: `is_in` with a collection of the same datatype is ambiguous and deprecated.
+Please use `implode` to return to previous behavior.
+
+See https://github.com/pola-rs/polars/issues/22149 for more information.
+  .filter(pl.col("s1_id").is_in(q_ids)).collect())
+truth links=5,153  reachable in this country's pool=5,153 (1.000)
+  -> 0 links are unreachable by ANY per-country retriever; that is a Stage 2 design ceiling, not R3's doing.
+
+fit 117.1s  rss=1.68GB
+
+  R1 (name, k=50):
+    build=22.6s search=20.74s -> 13.83 ms/query rss=1.68GB
+  R2 (addr, k=50):
+    build=74.7s search=285.29s -> 190.19 ms/query rss=1.69GB
+  R3 (comb, k=50):
+    build=104.3s search=309.61s -> 206.41 ms/query rss=1.63GB
+
+queries with at least one reachable truth link: 1,417
+
+retrieved by      recall_macro  recall_micro
+R1                      0.3917        0.3938
+R2                      0.8187        0.8166
+R3                      0.7399        0.7440
+R1+R2                   0.8953        0.8921
+R1+R2+R3                0.9290        0.9276
+
+R3-unique true matches: 183 of 5,153 reachable links (0.0355)
+  ... of which rank <= keep_top (10), so protected from the cap: 143 (0.0278)
+  queries where R3 adds anything at all: 156 of 1,417 (0.1101)
+
+forward cost: R1 13.83 + R2 190.19 + R3 206.41 = 410.42 ms/query
+R3 is 50.3% of forward cost and buys +0.0355 recall_micro.
+
+This is recall against ground truth, not a proxy. It is measured on one country of one split,
+so it bounds the decision for that country only; the cost side (the % above) is what generalises.

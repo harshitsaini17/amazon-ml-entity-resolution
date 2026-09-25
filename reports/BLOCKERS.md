@@ -1,51 +1,79 @@
 # BLOCKERS
 
-## G2.5 (Stage 2 runtime) — FAILS, no full run started
+## G2.5 (Stage 2 runtime) — FAILS by a wide margin. No full run started.
 
-**Written 26 Sep 04:20 IST.** Time-box 26 Sep 14:00 IST (~9.7 h). Deadline 27 Sep
-23:59 IST (~44 h).
-
-Full detail and every measurement: `reports/stage2_projection.md`.
+**Written 26 Sep 04:55 IST.** Time-box 26 Sep 14:00 IST (~9 h). Deadline 27 Sep
+23:59 IST (~43 h). Full measurements: `reports/stage2_projection.md`.
 
 ### The number
 
-A full Stage 2 search over test + train projects **~41 h at `max_df=0.1`** and
-**~120 h unpruned**, with forward at 1 thread and reverse at 12 (the fastest measured
-threading). Nothing fits the time-box, and only the damaging configuration fits the
-deadline at all.
+| configuration | projected |
+|---|---|
+| full, as specified (test + train val + 400k fit sample) | **~299 h** |
+| train val only, no fit sample | ~226 h |
+| train val only **and** R3 dropped | **~113 h** |
+| test alone, R3 dropped (the bare minimum to submit) | ~93 h |
 
-### Why tuning cannot fix it
+**Nothing measured fits the deadline, let alone the time-box.** The conclusion is robust
+to the cost model: the earlier linear-in-pool model gave 120 h and the refit gives 299 h;
+both blow the deadline.
 
-Four of the five knobs are now measured and empty:
+### Why this is worse than the earlier estimate
+
+The earlier projection scaled four groups linearly from one measured group and flagged
+that as its weakest claim. Measuring train/india (2.88× france's pool) disproved it:
+
+- **R2 address: 28.7 → 190.2 ms/query**, where linear predicted 82.7. Fitted exponent
+  **1.79**. Cost scales with how many pool records share an n-gram, and denser address
+  vocabularies compound with pool size.
+- R1 name: 5.6 → 13.8 ms/query, exponent 0.85. Names are fine.
+
+One retriever is the entire runtime problem, and it is the one carrying the recall.
+
+### Every tuning knob is now measured and spent
 
 | knob | result |
 |---|---|
-| `threads` | already spent — 1.7× forward, and reverse takes the opposite value |
-| `k_*` | **flat** (16.65–16.87 ms/q across k=50/20/10/5) — cost is the product, not top-k |
-| similarity threshold | **flat** — prunes the output, not the work |
-| batch size | **flat** — so the 200-query calibration was sound |
-| `max_df` | the only large knob, and it is the one that breaks retrieval |
+| `threads` | spent: 1.7× forward at 1 thread; reverse wants 12 (both now in config) |
+| `k_*` | **flat** across 50/20/10/5 — cost is the sparse product, not top-k |
+| similarity threshold | **flat** — prunes output, not work |
+| batch size | **flat** — the 200-query calibration was sound |
+| `max_df` | 0.1 changes the top hit for 62 % of name / 64 % of address queries |
 
-`max_df=0.1` changes the best hit for **62 % of name queries and 64 % of address
-queries**. This corrects the previous version of the projection report, which called it
-nearly free on the strength of hit *counts*; counts stay at k while contents change.
+`max_df=0.3` is the only pruning level that survives an agreement check, worth ~20 %.
 
-### What is left, all of it a trade I should not make alone
+### R3's value, measured against ground truth (not a proxy)
 
-1. **Drop R3 (combined retriever): −17.2 h.** 50.5 % of forward cost. R1+R2 already
-   retrieve 50 each into a `k_total=100` cap, so R3's marginal contribution may be
-   small — unmeasured, but measurable against train val ground truth rather than a proxy.
-2. **Train val only, dropping the approved 400,000 fit sample: −8.7 h.** The sample
-   feeds Phase B, which is out of Phase A scope. Val alone keeps G2.1–G2.3 intact.
-3. **Blocking / inverted index: potentially an order of magnitude.** Every query
-   currently scores all 4.7 M pool records of its country. Architecture change, not
-   tuning, and its recall cost is unbounded by anything measured here.
+train/india val, 1,500 queries, 5,153 truth links, all reachable in-country:
 
-1 + 2 together reach **~16 h at `max_df=0.1`** or **~50 h unpruned** — the first still
-outside the time-box, the second outside the deadline.
+| retrieved by | recall_micro |
+|---|---|
+| R1 name | 0.394 |
+| R2 addr | 0.817 |
+| R1+R2 | 0.892 |
+| R1+R2+R3 | **0.928** |
+
+R3 costs **50.3 % of forward runtime** and buys **+0.036 recall** (183 links, 143 of them
+cap-protected, helping 11 % of queries). Halving runtime costs ~3.6 recall points, which
+propagates into every downstream F0.5 number.
+
+### The decision needed
+
+Tuning is exhausted; what remains either trades quantified recall or adds unvalidated
+code. In rough order of leverage:
+
+1. **Blocking / inverted index** — the only option that closes a 100 h+ gap, because it
+   attacks the super-linear mechanism instead of trimming constants. New code, needs its
+   own recall gate, recall cost not yet bounded.
+2. **Cheaper address representation** (word-level analyzer or longer n-grams) — minutes to
+   measure, but it alters the field carrying most of the recall.
+3. **Drop R3** — −50 % for −0.036 recall.
+4. **Train val only** — −73 h, and Phase B (which the fit sample serves) is out of scope.
+5. **`max_df=0.3`** — roughly −20 %.
+
+Options 3+4+5 together still leave ~90 h.
 
 ### Status
 
-Stopped here, per gate discipline. Stage 2 code is complete and tested (241 pass);
-Tasks 12–15 are unblocked the moment the scope question is answered. Awaiting a decision
-on which recall-for-hours trade to take.
+Stopped here per gate discipline. Stage 2 code is complete and tested (241 pass);
+Tasks 12–15 unblock as soon as the scope question is settled.
