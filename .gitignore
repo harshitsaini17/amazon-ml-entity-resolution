@@ -1,0 +1,10 @@
+# Raw data and caches: never committed (2.4 GB of TSVs, multi-GB Parquet)
+dataset
+artifacts/
+# Submission TSVs are regenerated and large (candidate_pairs can reach ~2 GB)
+output/*.tsv
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
