@@ -349,7 +349,9 @@ def test_precision_weighs_double():
     # One extra false positive must cost more than one miss.
     extra_fp = f05({"S2-1", "S2-2", "S2-3"}, {"S2-1", "S2-2"})
     one_miss = f05({"S2-1"}, {"S2-1", "S2-2"})
-    assert extra_fp > one_miss
+    # The false positive must score LOWER: extra_fp=0.714 (P=2/3, R=1) vs
+    # one_miss=0.833 (P=1, R=1/2), so the FP costs 0.286 and the miss 0.167.
+    assert extra_fp < one_miss
 
 def test_macro_counts_missing_pred_entity_as_empty():
     truth = {"S1-a": {"S2-1"}, "S1-b": set()}

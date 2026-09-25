@@ -64,9 +64,14 @@ def scan_file_integrity(path: str | Path, n_expected_fields: int) -> dict:
     return {"rows": rows, "malformed_rows": malformed, "replaced_chars": replaced}
 
 
-def explode_ground_truth(path: str | Path) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Ground truth to (gt_links, gt_entities). Singletons keep a row in gt_entities
-    with n_matches = 0 and contribute no link."""
+def explode_ground_truth(path: str | Path) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
+    """Ground truth to (gt_links, gt_entities, stats).
+
+    Singletons keep a row in gt_entities with n_matches = 0 and contribute no link.
+    `stats` carries the counts G0.5 needs: duplicate (s1_id, match_id) pairs are
+    de-duplicated here, so the count is reported rather than silently dropped, and
+    `s1_targets` counts match IDs that are themselves S1 records.
+    """
     gt = pl.read_csv(path, **{**_READ_OPTS, "truncate_ragged_lines": True})
     if gt.columns != GT_SCHEMA_IN:
         raise ValueError(f"unexpected ground-truth header: {gt.columns}")
@@ -83,9 +88,14 @@ def explode_ground_truth(path: str | Path) -> tuple[pl.DataFrame, pl.DataFrame]:
         .filter(pl.col("match_id").is_not_null() & (pl.col("match_id") != ""))
         .with_columns(pl.col("match_id").str.slice(1, 1).cast(pl.Int8).alias("match_source"))
         .select("s1_id", "match_id", "match_source")
-        .unique(subset=["s1_id", "match_id"], keep="first")
-        .sort("s1_id", "match_id")
     )
+    n_raw_links = links.height
+    links = links.unique(subset=["s1_id", "match_id"], keep="first").sort("s1_id", "match_id")
+    stats = {
+        "raw_link_rows": n_raw_links,
+        "duplicate_in_list": n_raw_links - links.height,
+        "s1_targets": int((links["match_source"] == 1).sum()),
+    }
     counts = links.group_by("s1_id").agg(
         pl.len().alias("n_matches"),
         (pl.col("match_source") == 2).sum().alias("n_s2"),
@@ -102,7 +112,7 @@ def explode_ground_truth(path: str | Path) -> tuple[pl.DataFrame, pl.DataFrame]:
         .with_columns((pl.col("n_matches") == 0).alias("is_singleton"))
         .sort("s1_id")
     )
-    return links, ents
+    return links, ents, stats
 
 
 def assign_split(ids: pl.DataFrame, modulus: int, threshold: int) -> pl.DataFrame:
@@ -140,10 +150,11 @@ def run(cfg, split: str, mode: str) -> dict:
 
     if split == "train":
         gt_path = ddir / "train_ground_truth.tsv"
-        links, ents = explode_ground_truth(gt_path)
+        links, ents, gt_stats = explode_ground_truth(gt_path)
         write_parquet(links, adir / "gt_links.parquet")
         write_parquet(ents, adir / "gt_entities.parquet")
         metrics["files"]["ground_truth"] = {
+            **gt_stats,
             "rows": ents.height,
             "rows_expected": expected.ground_truth,
             "links": links.height,

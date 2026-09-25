@@ -101,7 +101,7 @@ def test_ground_truth_explodes_and_marks_singletons(tmp_path):
                   "source1_entity_id\tmatched_entity_ids\n"
                   "S1-1\tS2-10,S3-20,S3-21\n"
                   "S1-2\t\n")
-    links, ents = explode_ground_truth(path)
+    links, ents, _ = explode_ground_truth(path)
     assert links.height == 3
     assert sorted(links.filter(pl.col("s1_id") == "S1-1")["match_source"].to_list()) == [2, 3, 3]
     row2 = ents.filter(pl.col("s1_id") == "S1-2").row(0, named=True)
@@ -114,7 +114,7 @@ def test_ground_truth_keeps_every_s1_entity_including_singletons(tmp_path):
     path = _write(tmp_path, "gt.tsv",
                   "source1_entity_id\tmatched_entity_ids\n"
                   "S1-1\t\nS1-2\t\nS1-3\tS2-1\n")
-    _, ents = explode_ground_truth(path)
+    _, ents, _ = explode_ground_truth(path)
     assert ents.height == 3
     assert int(ents["is_singleton"].sum()) == 2
 
@@ -123,9 +123,9 @@ def test_ground_truth_output_is_sorted_and_deterministic(tmp_path):
     path = _write(tmp_path, "gt.tsv",
                   "source1_entity_id\tmatched_entity_ids\n"
                   "S1-9\tS2-2,S2-1\nS1-1\tS3-1\n")
-    a_links, a_ents = explode_ground_truth(path)
-    b_links, b_ents = explode_ground_truth(path)
-    assert a_links.equals(b_links) and a_ents.equals(b_ents)
+    a_links, a_ents, a_stats = explode_ground_truth(path)
+    b_links, b_ents, b_stats = explode_ground_truth(path)
+    assert a_links.equals(b_links) and a_ents.equals(b_ents) and a_stats == b_stats
     assert a_links["s1_id"].to_list() == sorted(a_links["s1_id"].to_list())
 
 
@@ -144,3 +144,22 @@ def test_split_assigns_every_entity_exactly_one_label():
     assert out.height == 500
     assert set(out["split"].unique().to_list()) <= {"val", "fit"}
     assert out["split"].null_count() == 0
+
+
+def test_duplicate_match_id_within_one_list_is_counted_not_hidden(tmp_path):
+    """G0.5 asks for duplicates within a list. De-duplicating silently would hide them."""
+    path = _write(tmp_path, "gt.tsv",
+                  "source1_entity_id\tmatched_entity_ids\n"
+                  "S1-1\tS2-1,S2-1,S3-2\n")
+    links, _, stats = explode_ground_truth(path)
+    assert stats["raw_link_rows"] == 3
+    assert stats["duplicate_in_list"] == 1
+    assert links.height == 2
+
+
+def test_s1_id_used_as_a_match_target_is_counted(tmp_path):
+    path = _write(tmp_path, "gt.tsv",
+                  "source1_entity_id\tmatched_entity_ids\n"
+                  "S1-1\tS2-1,S1-9\n")
+    _, _, stats = explode_ground_truth(path)
+    assert stats["s1_targets"] == 1

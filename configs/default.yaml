@@ -73,6 +73,9 @@ stage2b:
   alpha_values: [0.80, 0.90, 0.95]
 
 gates:
+  # The spec's published row counts include the header line, so data rows run
+  # one short. G0.1 allows that difference and nothing larger.
+  g0_1_tolerance: 1
   g1_2_max_empty_core_share: 0.005
   g1_3_auc_tolerance: 0.002
   g1_4_min_same_country_share: 0.999

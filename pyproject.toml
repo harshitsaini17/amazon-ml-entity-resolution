@@ -1,0 +1,6 @@
+# Pytest configuration only: this project is run as `python -m src.run`, not installed.
+# testpaths and pythonpath are pinned so `src.*` imports resolve the same way regardless
+# of which directory the suite is invoked from.
+[tool.pytest.ini_options]
+testpaths = ["src/tests"]
+pythonpath = ["."]

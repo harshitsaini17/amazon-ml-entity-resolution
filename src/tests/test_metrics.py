@@ -39,7 +39,6 @@ def test_precision_weighs_double():
     extra_fp = f05({"S2-1", "S2-2", "S2-3"}, {"S2-1", "S2-2"})
     one_miss = f05({"S2-1"}, {"S2-1", "S2-2"})
     assert extra_fp < one_miss
-    assert (1 - extra_fp) > (1 - one_miss)
     assert round(extra_fp, 3) == 0.714 and round(one_miss, 3) == 0.833
 
 
@@ -58,8 +57,12 @@ def test_macro_counts_missing_pred_entity_as_empty():
     assert macro_f05({}, truth) == 0.5
 
 
-def test_macro_over_empty_truth_is_zero():
-    assert macro_f05({"S1-a": {"S2-1"}}, {}) == 0.0
+def test_macro_over_empty_truth_raises_instead_of_scoring_zero():
+    """An empty truth mapping means the caller's join produced nothing. Returning 0.0
+    would be indistinguishable from a maximally bad prediction, and since Stage 2b takes
+    an argmax over a threshold grid, an all-zero grid would pick an arbitrary threshold."""
+    with pytest.raises(ValueError, match="empty truth"):
+        macro_f05({"S1-a": {"S2-1"}}, {})
 
 
 def test_macro_ignores_predictions_for_unknown_entities():
@@ -87,3 +90,47 @@ def test_all_empty_baseline_scores_the_singleton_share():
     # G2b.3's reference point: predicting nothing scores exactly the singleton share.
     truth = {f"S1-{i}": ({"S2-1"} if i else set()) for i in range(20)}
     assert macro_f05({}, truth) == pytest.approx(1 / 20)
+
+
+def test_comma_joined_string_is_rejected_not_scored_per_character():
+    """matched_entity_ids is comma-joined in both the ground truth and the submission.
+    set("S2-1,S3-2") is a set of characters, which scores a plausible near-zero instead
+    of failing, so one forgotten split() would be invisible."""
+    with pytest.raises(TypeError, match="split the comma-joined field"):
+        f05("S2-1", {"S2-1"})
+    with pytest.raises(TypeError):
+        f05({"S2-1"}, "S2-1,S3-2")
+
+
+def test_empty_string_id_from_splitting_a_singleton_row_scores_one():
+    """"".split(",") == [""], which is truthy, so without discarding falsy ids a
+    singleton would score 0.0 instead of 1.0 and every threshold sweep would be pulled
+    toward predicting more."""
+    assert f05([""], set()) == 1.0
+    assert f05([""], [""]) == 1.0
+
+
+def test_breakdown_accepts_single_use_iterables():
+    """The values may be generators. Consuming them twice reported a perfect prediction
+    as macro 0.0 while pair_precision said 1.0."""
+    pred = {"S1-a": (x for x in ["S2-1"]), "S1-b": (x for x in ["S2-2"])}
+    truth = {"S1-a": {"S2-1"}, "S1-b": {"S2-2"}}
+    out = f05_breakdown(pred, truth, [])
+    assert out["macro_f05"] == 1.0
+    assert out["pair_precision"] == 1.0
+    assert out["pair_recall"] == 1.0
+
+
+def test_breakdown_rejects_singletons_missing_from_truth():
+    """Building truth from gt_links.parquet instead of gt_entities.parquet drops every
+    singleton from the denominator and inflates the macro score. Fail loudly."""
+    with pytest.raises(ValueError, match="absent from truth"):
+        f05_breakdown({}, {"S1-a": {"S2-1"}}, ["S1-b", "S1-c"])
+
+
+def test_breakdown_counts_predictions_for_unknown_entities():
+    out = f05_breakdown(
+        {"S1-a": {"S2-1"}, "S1-zzz": {"S2-9"}}, {"S1-a": {"S2-1"}}, []
+    )
+    assert out["macro_f05"] == 1.0            # strays never change the score
+    assert out["n_pred_entities_not_in_truth"] == 1   # but they are surfaced
