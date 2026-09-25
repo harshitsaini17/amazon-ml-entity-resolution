@@ -1,3 +1,8 @@
+from pathlib import Path
+
+import pytest
+import yaml
+
 from src.config import load_config
 
 CFG = "configs/default.yaml"
@@ -76,3 +81,24 @@ def test_empty_config_file_names_the_path(tmp_path):
     p.write_text("# only a comment\n")
     with pytest.raises(ValueError, match="empty.yaml"):
         load_config(p)
+
+
+def test_raw_is_available_on_nested_sections(tmp_path):
+    """Regression: `_raw` was set only on the root, so `cfg.stage1.name_abbrev.raw`
+    raised AttributeError. Stage 1 needs these as plain dicts, because Polars takes a
+    dict and not an attribute namespace."""
+    cfg = load_config()
+    assert cfg.stage1.name_abbrev.raw == cfg.raw["stage1"]["name_abbrev"]
+    assert isinstance(cfg.stage1.suffix.raw, dict)
+    assert cfg.stage1.suffix.raw["max_tail_tokens"] == cfg.stage1.suffix.max_tail_tokens
+
+
+def test_a_reserved_key_nested_in_a_section_is_rejected(tmp_path):
+    """A nested `raw` would be shadowed by the accessor: the config would load and
+    reading the key would return the property instead of the configured value."""
+    base = yaml.safe_load(Path("configs/default.yaml").read_text())
+    base["stage1"]["raw"] = {"oops": 1}
+    path = tmp_path / "nested_reserved.yaml"
+    path.write_text(yaml.safe_dump(base))
+    with pytest.raises(ValueError, match=r"stage1\.raw"):
+        load_config(path)

@@ -4,6 +4,7 @@ import polars as pl
 
 from src.stage1_suffixes import (
     candidate_affixes,
+    labeled_countries_in,
     droppable_sets,
     score_droppability,
     score_droppability_labeled,
@@ -17,6 +18,10 @@ class C:  # minimal config stub mirroring cfg.stage1.suffix
             min_count, min_share = 2, 0.0005
             max_tail_tokens, max_head_tokens = 3, 2
             droppability_min = 0.3
+            # 1, so the tests below exercise the ratio rule they were written for rather
+            # than the evidence floor. The floor itself is pinned by
+            # test_thin_pair_evidence_does_not_make_an_affix_droppable, which sets its own.
+            droppability_min_pairs = 1
             unlabeled_max_chars_per_token = 5
             unlabeled_min_distinct_heads = 2
 
@@ -167,3 +172,60 @@ def test_labeled_scoring_when_no_pair_is_long_enough():
     pairs = pl.DataFrame({"country": ["x"], "s1_name": ["solo"], "m_name": ["solo"]})
     out = score_droppability_labeled(cands, pairs, C)
     assert out["droppable"].to_list() == [False]
+
+
+def test_thin_pair_evidence_does_not_make_an_affix_droppable():
+    """Regression. "engineering" appeared in 2 true pairs, scored droppability 1.0 on that
+    basis and was stripped as a legal form, taking "uniform engineering pvt ltd" down to a
+    core of "uniform". A ratio over 2 pairs is a coincidence, not evidence."""
+    cands = pl.DataFrame(
+        {"country": ["zedland", "zedland"], "affix": ["thinly", "amply"],
+         "position": ["tail", "tail"], "n_tokens": [1, 1],
+         "count": [100, 100], "n_distinct_heads": [90, 90]},
+    ).with_columns(pl.col("n_tokens").cast(pl.UInt8))
+
+    # "thinly": 2 pairs, always one-sided -> ratio 1.0 on no evidence.
+    # "amply": 40 pairs, always one-sided -> ratio 1.0 on real evidence.
+    rows = [("zedland", f"alpha{i} thinly", f"alpha{i}") for i in range(2)]
+    rows += [("zedland", f"beta{i} amply", f"beta{i}") for i in range(40)]
+    pairs = pl.DataFrame(rows, schema=["country", "s1_name", "m_name"], orient="row")
+
+    class Floored(C):
+        class stage1:
+            class suffix(C.stage1.suffix):
+                droppability_min_pairs = 20
+
+    out = score_droppability_labeled(cands, pairs, Floored).sort("affix")
+    got = dict(zip(out["affix"].to_list(), out["droppable"].to_list()))
+    counts = dict(zip(out["affix"].to_list(), out["n_pairs"].to_list()))
+    assert counts == {"amply": 40, "thinly": 2}
+    assert got == {"amply": True, "thinly": False}
+
+
+def test_unmeasured_head_diversity_is_never_routed_to_the_shape_rule():
+    """The two calls must agree on which countries have labels.
+
+    `candidate_affixes(labeled_countries=[...])` leaves `n_distinct_heads` null for those
+    countries, because only the shape rule reads it. If such a country were then judged by
+    the shape rule, the null would read as 0 and none of its legal forms would ever be
+    stripped — a silent recall loss. Passing one set to both is what prevents it.
+    """
+    names = _names([("zedland", f"alpha{i} ltd") for i in range(12)]
+                   + [("quixia", f"beta{i} sarl") for i in range(12)])
+    pairs = pl.DataFrame({"country": ["zedland"] * 12,
+                          "s1_name": [f"alpha{i} ltd" for i in range(12)],
+                          "m_name": [f"alpha{i}" for i in range(12)]})
+
+    labeled = labeled_countries_in(pairs)
+    assert labeled == ["zedland"]
+
+    cands = candidate_affixes(names, C, labeled_countries=labeled)
+    heads = dict(zip(cands["country"].to_list(), cands["n_distinct_heads"].to_list()))
+    assert heads["zedland"] is None      # not measured: it has labels
+    assert heads["quixia"] is not None   # measured: it has none
+
+    out = score_droppability(cands, pairs, C, labeled_countries=labeled)
+    rule = dict(zip(out["country"].to_list(), out["rule"].to_list()))
+    assert rule == {"zedland": "labeled", "quixia": "unlabeled"}
+    drop = dict(zip(out["country"].to_list(), out["droppable"].to_list()))
+    assert drop["zedland"] is True and drop["quixia"] is True

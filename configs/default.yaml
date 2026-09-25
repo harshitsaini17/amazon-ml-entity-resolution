@@ -40,9 +40,19 @@ stage1:
     min_share: 0.0005          # max(50, 0.05% of the country's names)
     max_tail_tokens: 3
     max_head_tokens: 2
-    droppability_min: 0.3      # labeled countries
+    droppability_min: 0.3
+    # Minimum true pairs carrying an affix before droppability is trusted. Without a floor
+    # a coincidence decides: "engineering" and "traders" appeared in 2 pairs each, scored
+    # 1.0 and 0.5, and were stripped as legal forms, while "pvt ltd" had 376 pairs and a
+    # real 0.62. Below this floor an affix is left in place, because a wrongly stripped
+    # word costs precision, which the metric weights double.
+    droppability_min_pairs: 20      # labeled countries
     unlabeled_max_chars_per_token: 5
     unlabeled_min_distinct_heads: 20
+    # Rounds of tail stripping. Each round is joins in a lazy plan, so the loop is bounded
+    # rather than run to a fixed point; Stage 1 reports how many records still had a
+    # droppable tail at the cap, so this number is checked against the data, not assumed.
+    max_strip_rounds: 4
   tier:
     vague_max_content_tokens: 3
     clear_min_content_tokens: 3

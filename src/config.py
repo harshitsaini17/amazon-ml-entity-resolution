@@ -48,7 +48,13 @@ class Config(types.SimpleNamespace):
     @staticmethod
     def wrap(value: Any) -> Any:
         if isinstance(value, dict):
-            return Config(**{k: Config.wrap(v) for k, v in value.items()})
+            node = Config(**{k: Config.wrap(v) for k, v in value.items()})
+            # Every node keeps its own mapping, not just the root. `raw` reads `_raw`, so
+            # without this it raised AttributeError on any nested section, and the word
+            # lists in `stage1` are needed as plain dicts (Polars takes a dict, not an
+            # attribute namespace).
+            object.__setattr__(node, "_raw", value)
+            return node
         if isinstance(value, list):
             return [Config.wrap(v) for v in value]
         return value
@@ -73,7 +79,26 @@ class Config(types.SimpleNamespace):
 
     @property
     def raw(self) -> dict:
+        """This node's plain mapping, at any depth."""
         return self._raw
+
+
+def _check_reserved(tree: dict, path: tuple[str, ...] = ()) -> None:
+    """Reject a reserved key at any depth, not just the top level.
+
+    `raw` and `get` are accessors on every node, so a nested section containing either
+    would be shadowed: the config would load, and reading it would silently return the
+    accessor instead of the configured value.
+    """
+    for key, value in tree.items():
+        if key in RESERVED:
+            where = ".".join(path + (str(key),))
+            raise ValueError(
+                f"reserved key {where!r}; rename it so it cannot shadow the config's "
+                "own accessors"
+            )
+        if isinstance(value, dict):
+            _check_reserved(value, path + (str(key),))
 
 
 def _digest(tree: Any) -> str:
@@ -90,12 +115,7 @@ def load_config(path: str | Path = "configs/default.yaml") -> Config:
     if not isinstance(tree, dict):
         raise ValueError(f"{src} does not contain a YAML mapping (it parsed as {type(tree).__name__})")
 
-    collisions = sorted(set(tree) & set(RESERVED))
-    if collisions:
-        raise ValueError(
-            f"{src} uses reserved top-level key(s) {collisions}; rename them so they "
-            "cannot shadow the config's own accessors"
-        )
+    _check_reserved(tree)
     missing = [k for k in CANDIDATE_KEYS if k not in tree]
     if missing:
         raise ValueError(f"{src} is missing required section(s) {missing}")
@@ -103,5 +123,4 @@ def load_config(path: str | Path = "configs/default.yaml") -> Config:
     cfg = Config.wrap(tree)
     object.__setattr__(cfg, "_candidate_hash", _digest({k: tree[k] for k in CANDIDATE_KEYS}))
     object.__setattr__(cfg, "_full_hash", _digest(tree))
-    object.__setattr__(cfg, "_raw", tree)
-    return cfg
+    return cfg  # `_raw` is set by `Config.wrap`, for this node and every nested one.

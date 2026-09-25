@@ -146,3 +146,236 @@ def strip_affixes(
     if not tokens:
         return name, " ".join(removed)
     return " ".join(tokens), " ".join(removed)
+
+
+# Spec section 8, in order. Written out rather than inferred from the frame so a column
+# added by accident cannot silently enter a frozen contract that Phase B builds on.
+NORM_COLUMNS = [
+    "entity_id", "source", "country", "name_norm", "name_core", "name_legal",
+    "name_numerals", "address_norm", "digit_groups", "postcode_guess", "house_number",
+    "addr_tier", "addr_landmark", "name_freq", "name_freq_s1",
+]
+
+
+def normalized_records(cfg, split: str, mode: str) -> pl.LazyFrame:
+    """All three sources, normalized, lazy. No affixes, tiers or frequencies yet.
+
+    Lazy throughout: the real split is 12.5M rows and this machine has ~4 GB of RAM free
+    with no free swap, so nothing here may collect.
+    """
+    from pathlib import Path
+
+    adir = Path(cfg.paths.artifacts) / split
+    parts = []
+    for source in (1, 2, 3):
+        lf = pl.scan_parquet(adir / f"raw_s{source}.parquet")
+        if mode == "dev":
+            # Deterministic prefix, not a random sample: entity_id is sorted, so a prefix
+            # keeps the S1 ids contiguous and the same rows appear on every re-run.
+            lf = lf.head(cfg.dev.n_queries)
+        parts.append(lf)
+
+    name_abbrev = dict(cfg.stage1.name_abbrev.raw)
+    addr_abbrev = dict(cfg.stage1.addr_abbrev.raw)
+
+    return pl.concat(parts).select(
+        pl.col("entity_id"),
+        pl.col("source"),
+        normalize_country(pl.col("country_raw")).alias("country"),
+        apply_abbrev(normalize_text(pl.col("name_raw")), name_abbrev).alias("name_norm"),
+        apply_abbrev(normalize_text(pl.col("address_raw")), addr_abbrev).alias("address_norm"),
+    )
+
+
+def _true_pairs(cfg, split: str, records: pl.LazyFrame) -> pl.LazyFrame | None:
+    """(country, s1_name, m_name) for every true pair, or None when the split has no labels.
+
+    Test has no labels and never will; asking for them is what would make a country a
+    closed set, so the absence is a normal path rather than an error.
+    """
+    from pathlib import Path
+
+    links_path = Path(cfg.paths.artifacts) / split / "gt_links.parquet"
+    if not links_path.exists():
+        return None
+
+    names = records.select("entity_id", "country", "name_norm")
+    return (
+        pl.scan_parquet(links_path)
+        .join(names.rename({"entity_id": "s1_id", "name_norm": "s1_name"}),
+              on="s1_id", how="inner")
+        .join(names.select(pl.col("entity_id").alias("match_id"),
+                          pl.col("name_norm").alias("m_name")),
+              on="match_id", how="inner")
+        .select("country", "s1_name", "m_name")
+    )
+
+
+def label_pairs_for(cfg, split: str, mode: str) -> tuple[pl.LazyFrame | None, str]:
+    """The true pairs that should judge this split's affixes, and where they came from.
+
+    A split's own labels when it has them; otherwise train's. The spec splits the rule by
+    whether a *country* has labels ("countries without labels (test-only)"), not by which
+    split is being processed, and every country in test except France also appears in
+    train. Judging all of test by the label-free shape rule strips real name words: it
+    took "jones" off "jones le and salvo" and "east" off "east management ltd partners",
+    because both are short and attach to many names. Those tokens then cannot match, and a
+    wrongly stripped word costs precision, which the metric weights double.
+
+    France still reaches the shape rule, because `score_droppability` routes per country by
+    which countries actually have pairs — so no country is named anywhere in this decision.
+    """
+    own = _true_pairs(cfg, split, normalized_records(cfg, split, mode))
+    if own is not None:
+        return own, split
+
+    from pathlib import Path
+
+    train_links = Path(cfg.paths.artifacts) / "train" / "gt_links.parquet"
+    if not train_links.exists():
+        # Loud rather than silent: falling through to the shape rule for every country is
+        # exactly the bug above, and it would look like a successful run.
+        raise FileNotFoundError(
+            f"{train_links} is missing, so the affixes for split {split!r} would be judged "
+            "by shape alone for every country, stripping real name words. Run stage 0 for "
+            "train first."
+        )
+    return _true_pairs(cfg, "train", normalized_records(cfg, "train", mode)), "train"
+
+
+def run(cfg, split: str, mode: str) -> dict:
+    """Stage 1: write `artifacts/{split}/norm.parquet` (spec section 8).
+
+    Three streaming passes, because `name_freq` counts records sharing a `name_core` and so
+    cannot be known until every core exists. Pass 1 learns the affixes, pass 2 writes the
+    per-record columns, pass 3 joins the frequencies. Each pass streams; the intermediate
+    is a file rather than a frame in memory.
+    """
+    from pathlib import Path
+
+    from src.io_utils import sink_parquet, step, write_parquet
+    from src.stage1_address_quality import add_name_freq, assign_tier, has_landmark
+    from src.stage1_suffixes import (
+        candidate_affixes, labeled_countries_in, remaining_droppable_tails,
+        score_droppability, strip_affixes_frame,
+    )
+
+    adir = Path(cfg.paths.artifacts) / split
+    meta = {"config_hash": cfg.hash, "stage": "1", "split": split, "mode": mode}
+    metrics: dict = {"split": split, "mode": mode, "config_hash": cfg.hash}
+
+    records = normalized_records(cfg, split, mode)
+
+    # Pass 0: materialize the label pairs to a file first. `score_droppability_labeled`
+    # walks the pairs plan 10 times (3 tail sizes + 2 head sizes, two sides each), and the
+    # plan is a double join of 7.6M links against 12.5M normalized names — recomputing that
+    # ten times dominates the stage. Scanning a file also makes `with_row_index` read the
+    # same row order on both sides by construction, rather than relying on a lazy plan
+    # producing identical order on every traversal.
+    pairs_lf, label_source = label_pairs_for(cfg, split, mode)
+    pairs_path = adir / "pairs_tmp.parquet"
+    pairs = None
+    if pairs_lf is not None:
+        with step(f"stage1 label pairs split={split} from={label_source}"):
+            sink_parquet(pairs_lf, pairs_path, metadata=meta)
+        pairs = pl.scan_parquet(pairs_path)
+        metrics["label_pairs"] = int(pairs.select(pl.len()).collect().item())
+
+    # Pass 1: learn droppable affixes (H4). Both results are small.
+    # The labeled-country set is computed once and given to both calls, so the rule that
+    # judges a country and the statistics measured for it cannot disagree.
+    labeled = labeled_countries_in(pairs)
+    metrics["labeled_countries"] = len(labeled)
+    with step(f"stage1 affixes split={split}"):
+        cands = candidate_affixes(
+            records.select("country", "name_norm"), cfg, labeled_countries=labeled
+        )
+        affixes = score_droppability(cands, pairs, cfg, labeled_countries=labeled)
+        write_parquet(affixes, adir / "affixes.parquet", metadata=meta)
+    pairs_path.unlink(missing_ok=True)
+
+    metrics["affixes"] = {
+        "label_source": label_source,
+        "candidates": int(affixes.height),
+        "droppable": int(affixes["droppable"].sum()),
+        "countries": int(affixes["country"].n_unique()),
+        "by_rule": {
+            rule: int(n) for rule, n in zip(
+                affixes["rule"].value_counts()["rule"].to_list(),
+                affixes["rule"].value_counts()["count"].to_list(),
+            )
+        } if "rule" in affixes.columns else {},
+        "countries_by_rule": {
+            rule: int(n) for rule, n in zip(
+                affixes.group_by("rule").agg(pl.col("country").n_unique().alias("n"))["rule"].to_list(),
+                affixes.group_by("rule").agg(pl.col("country").n_unique().alias("n"))["n"].to_list(),
+            )
+        } if "rule" in affixes.columns else {},
+    }
+
+    # Pass 2: per-record columns. `strip_affixes_frame` joins the affix table directly,
+    # and the counts reported above come from that same table, so what is reported is what
+    # was applied.
+    words = list(cfg.stage1.landmark_words)
+    digit_groups, postcode, house = extract_numbers(pl.col("address_norm"))
+
+    pre = strip_affixes_frame(records.lazy(), affixes, cfg).with_columns(
+        extract_name_numerals(pl.col("name_norm")).alias("name_numerals"),
+        digit_groups.alias("digit_groups"),
+        postcode.alias("postcode_guess"),
+        house.alias("house_number"),
+    ).with_columns(
+        assign_tier(cfg).alias("addr_tier"),
+        has_landmark(pl.col("address_norm"), words).alias("addr_landmark"),
+    )
+
+    pre_path = adir / "norm_pre.parquet"
+    with step(f"stage1 records split={split}"):
+        sink_parquet(pre, pre_path, metadata=meta)
+
+    # Pass 3: frequencies, then the frozen column set in order.
+    #
+    # Sorted, because the spec requires sorted output and identical bytes on a re-run. The
+    # `add_name_freq` joins do not preserve input order under the streaming engine, so two
+    # runs produced the same 12.5M rows in different orders and different files (verified:
+    # same rows ignoring order, different md5). `entity_id` is unique across all three
+    # sources within a split (G0.3), so it is a total order and the sort is fully determined.
+    with step(f"stage1 name_freq split={split}"):
+        scanned = pl.scan_parquet(pre_path)
+        out = add_name_freq(scanned).select(NORM_COLUMNS).sort("entity_id")
+        sink_parquet(out, adir / "norm.parquet", metadata=meta)
+
+    final = pl.scan_parquet(adir / "norm.parquet")
+    counts = final.select(
+        pl.len().alias("rows"),
+        (pl.col("name_core") == pl.col("name_norm")).sum().alias("core_equals_norm"),
+        (pl.col("name_legal").str.len_chars() > 0).sum().alias("stripped"),
+        (pl.col("name_core").str.len_chars() == 0).sum().alias("empty_core"),
+        pl.col("country").n_unique().alias("countries"),
+    ).collect()
+    metrics["rows"] = int(counts["rows"].item())
+    metrics["rows_in"] = int(records.select(pl.len()).collect().item())
+    metrics["stripped"] = int(counts["stripped"].item())
+    metrics["empty_core"] = int(counts["empty_core"].item())
+    metrics["countries"] = int(counts["countries"].item())
+
+    tiers = final.group_by("addr_tier").agg(pl.len().alias("n")).collect()
+    metrics["addr_tier"] = {
+        t: int(n) for t, n in zip(tiers["addr_tier"].to_list(), tiers["n"].to_list())
+    }
+
+    # How many records still carried a droppable tail when the round cap was reached. If
+    # this is not 0 the cap is changing output, and the report has to say so rather than
+    # leave `max_strip_rounds` looking like a free parameter.
+    residual = (
+        remaining_droppable_tails(
+            final.select("country", pl.col("name_core").alias("name_core")), affixes, cfg
+        )
+        .select(pl.col("_has_droppable_tail").sum())
+        .collect()
+        .item()
+    )
+    metrics["strip_cap_residual"] = int(residual)
+
+    pre_path.unlink(missing_ok=True)
+    return metrics

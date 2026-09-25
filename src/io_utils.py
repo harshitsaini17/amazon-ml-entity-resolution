@@ -201,6 +201,26 @@ def write_parquet(df: pl.DataFrame | pl.LazyFrame, path: str | Path,
         os.replace(tmp, target)
 
 
+def sink_parquet(lf: pl.LazyFrame, path: str | Path, metadata: dict | None = None) -> None:
+    """Stream a LazyFrame to Parquet without collecting it.
+
+    Stage 1 writes 12.5M rows on a machine with ~4 GB of RAM available and no free swap,
+    so `write_parquet` (which collects first) cannot be used for the per-record frames.
+    Atomic for the same reason as `write_parquet`: a crash mid-write must not leave a
+    half-written file that the next stage would happily read.
+    """
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    if tmp.exists():
+        tmp.unlink()
+    kwargs: dict = {"compression": "zstd", "compression_level": ZSTD_LEVEL, "statistics": True}
+    if metadata:
+        kwargs["metadata"] = {k: str(v) for k, v in metadata.items()}
+    lf.sink_parquet(tmp, engine="streaming", **kwargs)
+    os.replace(tmp, target)
+
+
 def read_parquet_metadata(path: str | Path) -> dict:
     """Read back what `write_parquet(metadata=...)` stored.
 
