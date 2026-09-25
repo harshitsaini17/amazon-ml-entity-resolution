@@ -72,7 +72,14 @@ stage2:
   query_chunk_rows: 100000
   hashing_fallback_features: 4194304    # 2^22
   vocab_max_features: 2000000           # switch to HashingVectorizer above this
-  threads: 12
+  # Measured, not assumed: sp_matmul_topn is memory-bandwidth bound, so threads
+  # make it SLOWER. 1 thread 9.68 ms/query, 2 -> 9.59, 6 -> 14.61, 12 -> 16.66
+  # (test/france, k=50, identical matrices in one process). Each thread carries its
+  # own accumulator over the whole pool, so 12 of them thrash L3 where 1 stays near
+  # cache. 2 measured 0.9% faster than 1, which is noise -- and the optimum of a
+  # bandwidth-bound kernel moves with pool size, which france (1.4M) understates
+  # next to india (4.7M). 1 is the safer side of a tie.
+  threads: 1
   # An empty address forces a zero address block, so a combined cosine could never
   # exceed 0.5 and would penalise every empty-address entity. For those pairs
   # cos_comb falls back to cos_name.
