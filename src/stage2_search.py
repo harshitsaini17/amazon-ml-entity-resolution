@@ -1,0 +1,417 @@
+"""Retrievers R1-R4 (spec section 10).
+
+All search is within one country: a pair split across two country strings is
+unreachable here by construction, which is exactly what gate G1.4 measured before we
+committed to this design (it came back 100.0000%).
+
+Queries are chunked and each chunk's hits are flushed to a Parquet part immediately,
+so peak memory stays near one chunk's similarity block rather than the whole result.
+Memory is the binding constraint on this machine: Stage 1 peaked at 9.6 GB against
+~10 GB free, and Stage 2 is the heavier stage.
+"""
+from __future__ import annotations
+
+import gc
+import hashlib
+import time
+from pathlib import Path
+from typing import Sequence
+from urllib.parse import quote
+
+import numpy as np
+import polars as pl
+import scipy.sparse as sp
+from sparse_dot_topn import sp_matmul_topn
+
+from src.io_utils import current_rss_gb, sink_parquet, step, write_parquet
+from src.stage2_vectorize import (
+    backend_summary,
+    fit_country_vectorizers,
+    iter_countries,
+)
+
+# Retriever ids, in the order the merge prefers them when the same pair is found twice.
+RETRIEVERS = ("R1", "R2", "R3", "R4")
+
+_EMPTY_I = np.empty(0, dtype=np.int64)
+_EMPTY_F = np.empty(0, dtype=np.float32)
+
+
+def pool_matrix_t(pool: sp.csr_matrix) -> sp.csr_matrix:
+    """Transpose the pool once per country and hand the CSR result to every chunk.
+
+    `pool.T` is a CSC view; sp_matmul_topn converts it to CSR on every call, so
+    transposing inside the chunk loop pays that conversion once per chunk. Verified
+    to give bit-identical results to passing `pool.T` directly.
+    """
+    return pool.T.tocsr()
+
+
+def topk_t(queries: sp.csr_matrix, pool_t: sp.csr_matrix, k: int,
+           threads: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Top-k cosine per query row against an already-transposed pool.
+
+    Inputs must be L2-normalised, so the dot product *is* the cosine. The full
+    similarity matrix is never materialised.
+
+    Returns (query row index, pool row index, cosine), ordered by query index
+    ascending then cosine descending then pool index ascending. That final ordering is
+    imposed here rather than taken from the kernel: sp_matmul_topn returns tied hits in
+    descending pool index, which is an implementation detail we should not bake into
+    our outputs. Sorting ourselves means a library upgrade cannot quietly reorder
+    candidate sets.
+
+    Note what this does *not* control: when more than k pool records tie at the cutoff
+    cosine, *which* of them the kernel keeps is the kernel's choice. It is stable
+    across thread counts and repeat runs (measured), but it is not ours. Exact-duplicate
+    names within one country are the case where that matters.
+    """
+    n_queries = queries.shape[0]
+    n_pool = pool_t.shape[1]
+    if n_queries == 0 or n_pool == 0:
+        return _EMPTY_I, _EMPTY_I, _EMPTY_F
+    sim = sp_matmul_topn(queries, pool_t, top_n=min(k, n_pool),
+                         sort=True, n_threads=threads).tocoo()
+    if sim.nnz == 0:
+        return _EMPTY_I, _EMPTY_I, _EMPTY_F
+    row = sim.row.astype(np.int64, copy=False)
+    col = sim.col.astype(np.int64, copy=False)
+    data = sim.data.astype(np.float32, copy=False)
+    # lexsort applies keys last-first: row asc, then cosine desc, then col asc.
+    order = np.lexsort((col, -data, row))
+    return row[order], col[order], data[order]
+
+
+def topk(queries: sp.csr_matrix, pool: sp.csr_matrix, k: int,
+         threads: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """`topk_t` for a pool that has not been transposed yet.
+
+    Convenience for tests and one-off searches. The per-country loop calls
+    `pool_matrix_t` once and then `topk_t` per chunk.
+    """
+    if queries.shape[0] == 0 or pool.shape[0] == 0:
+        return _EMPTY_I, _EMPTY_I, _EMPTY_F
+    return topk_t(queries, pool_matrix_t(pool), k, threads)
+
+
+def hit_ranks(query_idx: np.ndarray) -> np.ndarray:
+    """1-based rank of each hit within its query, for input grouped by query.
+
+    1-based so that "rank 1" means the best hit, and so every rank column across
+    reverse_top.parquet and candidates.parquet shares one convention: Phase B reads
+    both files, and two bases in one dataset is an off-by-one waiting to happen. The
+    merge asserts ranks are >= 1 rather than trusting it.
+
+    Ranks are stored so that smaller k and K_total values can be evaluated later from
+    the stored ranks, without re-searching. The spec requires searching once at the
+    largest k in the tuning grid.
+    """
+    n = query_idx.shape[0]
+    if n == 0:
+        return _EMPTY_I
+    # Position within the run of equal query indices: absolute position minus the
+    # position at which this query's run started.
+    starts = np.flatnonzero(np.r_[True, query_idx[1:] != query_idx[:-1]])
+    run_start = np.repeat(starts, np.diff(np.r_[starts, n]))
+    return np.arange(1, n + 1, dtype=np.int64) - run_start
+
+
+# --- the per-country loop ------------------------------------------------------
+
+# Columns the loop needs. Loaded per country, not per split: holding one country's
+# text is a few hundred MB, holding a split's is several GB.
+_LOAD = ["entity_id", "source", "name_core", "address_norm", "addr_tier"]
+
+# Forward retrievers: (id, field, config attribute holding k).
+_FORWARD = (("R1", "name", "k_name"), ("R2", "addr", "k_addr"), ("R3", "comb", "k_comb"))
+
+
+def _md5_hex(values: Sequence[str], prefix: str) -> pl.Series:
+    """Stable per-id hash keys.
+
+    md5 in Python rather than Polars' `Expr.hash`, matching Stage 0's split
+    assignment. Polars does not promise its hash is stable across versions, and a
+    sample that silently changes on a library upgrade would break the spec's
+    determinism rule in the least visible way possible: same row counts, different rows.
+    """
+    return pl.Series([hashlib.md5(f"{prefix}{v}".encode()).hexdigest() for v in values])
+
+
+def _md5_bucket(values: Sequence[str], prefix: str, modulus: int) -> pl.Series:
+    return pl.Series([int(hashlib.md5(f"{prefix}{v}".encode()).hexdigest(), 16) % modulus
+                      for v in values])
+
+
+def search_dir(cfg, split: str) -> Path:
+    return Path(cfg.paths.artifacts) / split / "search"
+
+
+def part_path(cfg, split: str, rid: str, country: str) -> Path:
+    """One Parquet part per retriever per country.
+
+    The country goes in the directory name as a Hive-style key. It is url-quoted
+    because a country string is arbitrary data: it can contain spaces, slashes or be
+    empty, and a raw value would either break the path or collide with another country.
+    """
+    safe = quote(country, safe="") or "_empty"
+    return search_dir(cfg, split) / rid / f"country={safe}" / "part.parquet"
+
+
+def country_frame(cfg, split: str, country: str) -> pl.DataFrame:
+    """Every record of one country, S1 and pool together.
+
+    Predicate pushdown means only this country's row groups are read. The frame is
+    materialised because the vectorizers need the text as Python lists and the search
+    needs positional row indices, neither of which a LazyFrame provides.
+    """
+    # Filter before projecting: `country` is the filter key and is not in `_LOAD`, so
+    # selecting first would project it away and raise ColumnNotFoundError.
+    return (pl.scan_parquet(Path(cfg.paths.artifacts) / split / "norm.parquet")
+            .filter(pl.col("country").fill_null("") == country)
+            .select(_LOAD)
+            .sort("entity_id")                    # positional indices must be reproducible
+            .collect(engine="streaming"))
+
+
+def query_ids(cfg, split: str, mode: str) -> pl.DataFrame:
+    """The S1 entities Stage 2 searches for, as (entity_id, split).
+
+    Train searches all `val` S1 plus a fixed random sample of `split.fit_sample_size`
+    `fit` S1 rather than all 2.2M: the machine cannot hold the full run, and Phase B
+    needs candidates built by the same code and config as test (H7), not by a different
+    code path. Test searches every S1.
+
+    Sampling is by a seeded hash of the entity_id, not by `DataFrame.sample`, so the
+    chosen set does not depend on row order or on how many countries came first.
+    """
+    adir = Path(cfg.paths.artifacts) / split
+    if split != "train":
+        # No split.parquet outside train: Stage 0 writes it only alongside the ground
+        # truth, and there is no fit/val distinction to draw without labels. Every S1
+        # record of the split is a query.
+        return (pl.scan_parquet(adir / "norm.parquet")
+                .filter(pl.col("source") == 1)
+                .select("entity_id", pl.lit(split).alias("split"))
+                .sort("entity_id")
+                .collect(engine="streaming"))
+
+    allocated = pl.read_parquet(adir / "split.parquet")
+    val = allocated.filter(pl.col("split") == "val")
+    fit = allocated.filter(pl.col("split") == "fit")
+    keys = _md5_hex(fit.get_column("entity_id").to_list(), f"{cfg.seed}:fit:")
+    fit = (fit.with_columns(keys.alias("_h"))
+           .sort("_h", "entity_id")
+           .head(int(cfg.split.fit_sample_size))
+           .drop("_h"))
+    return pl.concat([val, fit]).sort("entity_id")
+
+
+def _dev_pool_mask(frame: pl.DataFrame, cfg, split: str, query_ids_set: pl.Series) -> pl.Series:
+    """Dev-mode pool: the true matches of the sampled queries, plus a seeded 25% of the
+    other pool records in the country.
+
+    Keeping the true matches is what makes a dev recall number meaningful at all; the
+    25% supplies distractors. Dev recall is still optimistic, because a smaller pool
+    means fewer chances to crowd a true match out of the top k. Every dev metrics file
+    says so.
+    """
+    ids = frame.get_column("entity_id")
+    keep_true = pl.Series([False] * frame.height)
+    links = Path(cfg.paths.artifacts) / split / "gt_links.parquet"
+    if links.exists():
+        true_ids = (pl.scan_parquet(links)
+                    .filter(pl.col("s1_id").is_in(query_ids_set.implode()))
+                    .select("match_id").unique().collect(engine="streaming")
+                    .get_column("match_id"))
+        keep_true = ids.is_in(true_ids.implode())
+    cutoff = int(round(float(cfg.dev.pool_sample_frac) * 10_000))
+    sampled = _md5_bucket(ids.to_list(), f"{cfg.seed}:pool:", 10_000) < cutoff
+    return keep_true | sampled
+
+
+def _matrix(vecs, field: str, names: list[str], addrs: list[str],
+            tiers: list[str]) -> sp.csr_matrix:
+    """Build one field's matrix. Only one is ever resident at a time."""
+    if field == "name":
+        return vecs.transform_name(names)
+    if field == "addr":
+        return vecs.transform_addr(addrs)
+    # Combined. An `empty` address tier must contribute a zero block, not the vector of
+    # the empty string.
+    return vecs.transform_combined(names, addrs, [t == "empty" for t in tiers])
+
+
+def _run_forward(rid: str, field: str, k: int, vecs, queries: pl.DataFrame,
+                 pool: pl.DataFrame, cfg, split: str, country: str) -> dict:
+    """S1 -> S2/S3. Queries are chunked; each chunk's hits are flushed immediately."""
+    q = queries
+    if field == "addr":
+        # An S1 with no address has a zero address vector and can only return nothing.
+        # Measured as zero rows in both splits, but a split where it is not zero must
+        # not spend a search on them.
+        q = q.filter(pl.col("addr_tier") != "empty")
+
+    pool_names = pool.get_column("name_core").to_list()
+    pool_addrs = pool.get_column("address_norm").to_list()
+    pool_tiers = pool.get_column("addr_tier").to_list()
+    pool_t = pool_matrix_t(_matrix(vecs, field, pool_names, pool_addrs, pool_tiers))
+    del pool_names, pool_addrs, pool_tiers
+    gc.collect()
+
+    pool_ids = pool.get_column("entity_id")
+    chunk_rows = int(cfg.stage2.query_chunk_rows)
+    threads = int(cfg.stage2.threads)
+    parts: list[pl.DataFrame] = []
+    n_hits = 0
+    for start in range(0, q.height, chunk_rows):
+        block = q.slice(start, chunk_rows)
+        qm = _matrix(vecs, field,
+                     block.get_column("name_core").to_list(),
+                     block.get_column("address_norm").to_list(),
+                     block.get_column("addr_tier").to_list())
+        qi, pi, cos = topk_t(qm, pool_t, k, threads)
+        del qm
+        if len(qi):
+            parts.append(pl.DataFrame({
+                "s1_id": block.get_column("entity_id").gather(qi),
+                "cand_id": pool_ids.gather(pi),
+                "cos": cos,
+                "rank": hit_ranks(qi).astype(np.int32),
+            }))
+            n_hits += len(qi)
+        gc.collect()
+
+    del pool_t
+    gc.collect()
+    schema = {"s1_id": pl.String, "cand_id": pl.String, "cos": pl.Float32, "rank": pl.Int32}
+    out = (pl.concat(parts) if parts else pl.DataFrame(schema=schema)).sort("s1_id", "rank")
+    write_parquet(out, part_path(cfg, split, rid, country),
+                  metadata={"config_hash": cfg.hash, "retriever": rid, "country": country})
+    return {"queries": q.height, "hits": n_hits, "k": k}
+
+
+def _run_reverse(vecs, s1: pl.DataFrame, pool: pl.DataFrame, cfg, split: str,
+                 country: str) -> dict:
+    """S2/S3 -> S1 (R4).
+
+    Every pool record of the country searches against *all* S1 records of the country,
+    not only the query subset: the point of R4 is to reveal each record's likely true
+    owner, and an owner outside the query sample still competes for it (H2). The pool
+    side is the big one here, so it is the side that gets chunked.
+    """
+    s1_t = pool_matrix_t(_matrix(vecs, "comb",
+                                 s1.get_column("name_core").to_list(),
+                                 s1.get_column("address_norm").to_list(),
+                                 s1.get_column("addr_tier").to_list()))
+    gc.collect()
+    s1_ids = s1.get_column("entity_id")
+    k = int(cfg.stage2.k_reverse)
+    chunk_rows = int(cfg.stage2.query_chunk_rows)
+    threads = int(cfg.stage2.threads)
+    parts: list[pl.DataFrame] = []
+    n_hits = 0
+    for start in range(0, pool.height, chunk_rows):
+        block = pool.slice(start, chunk_rows)
+        qm = _matrix(vecs, "comb",
+                     block.get_column("name_core").to_list(),
+                     block.get_column("address_norm").to_list(),
+                     block.get_column("addr_tier").to_list())
+        qi, pi, cos = topk_t(qm, s1_t, k, threads)
+        del qm
+        if len(qi):
+            parts.append(pl.DataFrame({
+                "cand_id": block.get_column("entity_id").gather(qi),
+                "s1_id": s1_ids.gather(pi),
+                "cos_comb": cos,
+                "rank": hit_ranks(qi).astype(np.int32),
+            }))
+            n_hits += len(qi)
+        gc.collect()
+
+    del s1_t
+    gc.collect()
+    schema = {"cand_id": pl.String, "s1_id": pl.String, "cos_comb": pl.Float32,
+              "rank": pl.Int32}
+    out = (pl.concat(parts) if parts else pl.DataFrame(schema=schema)).sort("cand_id", "rank")
+    write_parquet(out, part_path(cfg, split, "R4", country),
+                  metadata={"config_hash": cfg.hash, "retriever": "R4", "country": country})
+    return {"queries": pool.height, "hits": n_hits, "k": k}
+
+
+def run(cfg, split: str, mode: str) -> dict:
+    """Stage 2 search: R1-R4 per country, parts on disk, plus reverse_top.parquet."""
+    metrics: dict = {"split": split, "mode": mode, "config_hash": cfg.hash,
+                     "countries": {}, "backend_by_country": {}}
+    if mode == "dev":
+        metrics["mode_note"] = "dev numbers are optimistic: reduced distractor pool"
+
+    queries_all = query_ids(cfg, split, mode)
+    if mode == "dev":
+        queries_all = queries_all.head(int(cfg.dev.n_queries))
+    metrics["n_query_s1"] = queries_all.height
+    metrics["fit_sample_size"] = int(cfg.split.fit_sample_size) if split == "train" else None
+    query_set = queries_all.get_column("entity_id")
+
+    for country in iter_countries(cfg, split):
+        with step(f"stage2 search {split} {mode} country={country}"):
+            frame = country_frame(cfg, split, country)
+            s1 = frame.filter(pl.col("source") == 1)
+            pool = frame.filter(pl.col("source") != 1)
+            if mode == "dev":
+                pool = pool.filter(_dev_pool_mask(pool, cfg, split, query_set))
+            queries = s1.filter(pl.col("entity_id").is_in(query_set.implode()))
+
+            # Fit on S1 and pool of this country together: both sides of a comparison
+            # have to live in one vector space.
+            #
+            # Note the fit uses the *whole* country frame even in dev mode, before the
+            # dev pool cut. Two reasons: the IDF weights then match what full mode will
+            # use, so a dev cosine is comparable to a full one; and the fit is the
+            # memory peak of this stage, so dev is a genuine probe of whether full mode
+            # will fit in RAM. It does mean dev does not save time on the fit itself.
+            t_fit = time.perf_counter()
+            vecs = fit_country_vectorizers(
+                frame.get_column("name_core").to_list(),
+                frame.get_column("address_norm").to_list(), cfg)
+            fit_seconds = round(time.perf_counter() - t_fit, 2)
+            metrics["backend_by_country"][country] = backend_summary(vecs)
+            del frame
+            gc.collect()
+
+            per_country: dict = {"s1_rows": s1.height, "pool_rows": pool.height,
+                                 "queries": queries.height, "fit_seconds": fit_seconds,
+                                 "fit_rss_gb": round(current_rss_gb(), 2),
+                                 "retrievers": {}}
+            def _timed(rid: str, fn) -> dict:
+                """Wall time per retriever per country, which is what the G2.5 runtime
+                projection is computed from. `rss_gb` is the resident size at the end of
+                the retriever; the process-lifetime peak is in run_log.md and is not a
+                per-step figure."""
+                t0 = time.perf_counter()
+                out = fn()
+                out["seconds"] = round(time.perf_counter() - t0, 2)
+                out["rss_gb"] = round(current_rss_gb(), 2)
+                return out
+
+            for rid, field, k_attr in _FORWARD:
+                k = int(getattr(cfg.stage2, k_attr))
+                per_country["retrievers"][rid] = _timed(
+                    rid, lambda rid=rid, field=field, k=k: _run_forward(
+                        rid, field, k, vecs, queries, pool, cfg, split, country))
+            per_country["retrievers"]["R4"] = _timed(
+                "R4", lambda: _run_reverse(vecs, s1, pool, cfg, split, country))
+
+            metrics["countries"][country] = per_country
+            del vecs, s1, pool, queries
+            gc.collect()
+
+    # reverse_top.parquet is a frozen contract, so the per-country R4 parts are
+    # concatenated into the single file the spec names. Streamed: the parts together
+    # are ~100M rows.
+    rev = pl.scan_parquet(sorted(str(p) for p in
+                                 (search_dir(cfg, split) / "R4").glob("country=*/part.parquet")))
+    sink_parquet(rev.select("cand_id", "s1_id", "cos_comb", "rank").sort("cand_id", "rank"),
+                 Path(cfg.paths.artifacts) / split / "reverse_top.parquet",
+                 metadata={"config_hash": cfg.hash, "stage": "2", "split": split,
+                           "mode": mode})
+    return metrics

@@ -92,6 +92,18 @@ class CountryVectorizers:
     def transform_addr(self, texts: Sequence[str | None]) -> sp.csr_matrix:
         return self._tx(self.addr_vec, texts)
 
+    def transform_addr_masked(self, texts: Sequence[str | None],
+                              empty_addr_mask: Sequence[bool]) -> sp.csr_matrix:
+        """Address vectors with masked rows zeroed.
+
+        The one place that decides what "empty address" means as a vector. Both the
+        combined space and the merge's row-wise cosines go through it, so a pair's
+        cos_addr in candidates.parquet cannot disagree with the cos_addr the search
+        ranked it by.
+        """
+        return _zero_rows(self.transform_addr(texts),
+                          np.asarray(empty_addr_mask, dtype=bool))
+
     def transform_combined(self, names: Sequence[str | None], addrs: Sequence[str | None],
                            empty_addr_mask: Sequence[bool]) -> sp.csr_matrix:
         """Stack the two fields into one space, each scaled by sqrt(0.5).
@@ -106,9 +118,8 @@ class CountryVectorizers:
         rather than letting the cap penalise every address-less entity
         (`stage2.empty_addr_comb_fallback`).
         """
-        mask = np.asarray(empty_addr_mask, dtype=bool)
         n = self.transform_name(names)
-        a = _zero_rows(self.transform_addr(addrs), mask)
+        a = self.transform_addr_masked(addrs, empty_addr_mask)
         return sp.hstack([n * SQRT_HALF, a * SQRT_HALF], format="csr", dtype=np.float32)
 
 
