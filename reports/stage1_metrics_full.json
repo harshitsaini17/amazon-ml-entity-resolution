@@ -1,0 +1,124 @@
+{
+  "affixes": {
+    "test": {
+      "by_country": [
+        {
+          "candidates": 589,
+          "country": "france",
+          "droppable": 200
+        },
+        {
+          "candidates": 641,
+          "country": "india",
+          "droppable": 587
+        },
+        {
+          "candidates": 571,
+          "country": "us",
+          "droppable": 284
+        }
+      ],
+      "candidates": 1801,
+      "droppable": 1071
+    },
+    "train": {
+      "by_country": [
+        {
+          "candidates": 630,
+          "country": "india",
+          "droppable": 576
+        },
+        {
+          "candidates": 539,
+          "country": "us",
+          "droppable": 273
+        }
+      ],
+      "candidates": 1169,
+      "droppable": 849
+    }
+  },
+  "config_hash": "ba9aec6fbe1b",
+  "mode": "full",
+  "stage": 1,
+  "test": {
+    "empty_core": {
+      "names": 19576,
+      "share": 0.0016728574183868872
+    },
+    "labels": "absent: G1.3 and G1.4 are measured on train only",
+    "rows_by_source": {
+      "source1": {
+        "rows_in": 1732544,
+        "rows_out": 1732544
+      },
+      "source2": {
+        "rows_in": 4887273,
+        "rows_out": 4887273
+      },
+      "source3": {
+        "rows_in": 5082316,
+        "rows_out": 5082316
+      }
+    },
+    "strip_cap_residual": 883,
+    "tier_distribution": {
+      "clear": 10180975,
+      "empty": 265506,
+      "partial": 1207376,
+      "vague": 48276
+    }
+  },
+  "train": {
+    "auc": {
+      "address_norm": 0.9615131221064814,
+      "address_raw": 0.9365808304398148,
+      "name_core": 0.8808362413194445,
+      "name_norm": 0.88816796875,
+      "name_raw": 0.7957946759259259
+    },
+    "auc_inputs": {
+      "negative_pairs": 10000,
+      "negatives_per_entity_cap": 5,
+      "pool_per_token_cap": 200,
+      "positive_pairs": 6912,
+      "val_entities_sampled": 2000
+    },
+    "empty_core": {
+      "names": 27100,
+      "share": 0.0021633203055151096
+    },
+    "normalized_equality": {
+      "address_equal": 0.10635168651930092,
+      "both_equal": 0.024424205965543674,
+      "name_equal": 0.28481605683938904,
+      "pairs": 7638365
+    },
+    "rows_by_source": {
+      "source1": {
+        "rows_in": 2206821,
+        "rows_out": 2206821
+      },
+      "source2": {
+        "rows_in": 5034616,
+        "rows_out": 5034616
+      },
+      "source3": {
+        "rows_in": 5285603,
+        "rows_out": 5285603
+      }
+    },
+    "same_country": {
+      "differing": 0,
+      "pairs": 7638365,
+      "share": 1.0
+    },
+    "strip_cap_residual": 1266,
+    "tier_distribution": {
+      "clear": 10557186,
+      "empty": 344883,
+      "partial": 1576058,
+      "vague": 48913
+    }
+  }
+}

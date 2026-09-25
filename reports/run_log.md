@@ -74,3 +74,5 @@
 | 2026-09-26 01:29:46 | c0b8108 | stage1 records split=test | 36.2s | 0.84 GB | 5.03 GB | 5.04 GB |
 | 2026-09-26 01:30:03 | c0b8108 | stage1 name_freq split=test | 16.6s | 2.37 GB | 9.08 GB | 9.11 GB |
 | 2026-09-26 01:30:11 | c0b8108 | stage1 run split=test mode=full | 129.6s | 1.70 GB | 9.10 GB | 9.11 GB |
+| 2026-09-26 01:38:28 | de7ae18 | verify1 mode=dev | 20.5s | 7.40 GB | 10.53 GB | 10.53 GB |
+| 2026-09-26 01:39:36 | de7ae18 | verify1 mode=full | 20.5s | 7.19 GB | 10.70 GB | 10.78 GB |

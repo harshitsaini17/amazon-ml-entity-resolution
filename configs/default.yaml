@@ -78,6 +78,21 @@ stage2:
   # cos_comb falls back to cos_name.
   empty_addr_comb_fallback: name
 
+# Verification-only knobs. Deliberately outside the candidate-hash subtrees: changing how
+# many entities the AUC is estimated over does not change what Stage 2 produces, and G2.4
+# compares candidate hashes.
+verify:
+  stage1:
+    n_hard_negatives: 5
+    # Entities the G1.3 AUC is estimated over. A few thousand pairs settle an AUC; scoring
+    # all 7.6M true pairs through a Python string metric would cost hours for no more
+    # confidence.
+    n_auc_entities: 2000
+    # Pool records kept per (country, token) when building hard negatives. Without a cap a
+    # common token dominates: "ltd" alone matches on the order of a million India pool
+    # names, for the sake of five negatives per entity.
+    max_pool_per_token: 200
+
 stage2b:
   grid: {t_min: 0.30, t_max: 0.95, t_step: 0.025}
   alpha_values: [0.80, 0.90, 0.95]
