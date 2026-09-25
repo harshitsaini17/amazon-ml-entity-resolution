@@ -1,0 +1,15 @@
+=== calibrate test/france n_queries=200 max_df=1.0 ===
+available RAM: 11.37 GB
+load 0.3s  s1=259,452  pool=1,434,993  rss=1.70GB
+fit name: 9.8s vocab=16,934 rss=0.97GB
+fit addr: 19.8s vocab=12,051 rss=0.98GB
+R1 (name, k=50): target nnz/row=14.6 build=8.7s search=1.84s/200q -> 9.22 ms/query hits=10,000 rss=1.43GB
+R2 (addr, k=50): target nnz/row=30.4 build=16.9s search=7.26s/200q -> 36.30 ms/query hits=10,000 rss=1.75GB
+R3 (comb, k=50): target nnz/row=45.0 build=25.7s search=8.89s/200q -> 44.43 ms/query hits=10,000 rss=2.07GB
+R4 (comb, k=5): target nnz/row=50.9 build=5.2s search=0.47s/200q -> 2.36 ms/query hits=1,000 rss=1.29GB
+
+--- projection for test/france ---
+forward queries: 259,452  R1+R2+R3: 6.48 h
+R4 over 1,434,993 pool records: 0.94 h
+fit 0.5 min + matrix builds 0.9 min
+TOTAL 7.45 h for test/france

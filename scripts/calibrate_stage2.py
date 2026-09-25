@@ -101,7 +101,10 @@ def main() -> None:
         block = q_rows.head(n_q)
         qm = comb(block) if field == "comb" else mat(field, block)
         t = time.perf_counter()
-        qi, _pi, _cos = topk_t(qm, target_t, k, threads)
+        # R4 is the reverse direction and takes the reverse thread count, so the
+        # calibration measures the setting production will actually use.
+        qi, _pi, _cos = topk_t(qm, target_t, k,
+                               int(cfg.stage2.threads_reverse) if rid == "R4" else threads)
         dt = time.perf_counter() - t
         per_query[rid] = dt / max(block.height, 1)
         print(f"{rid} ({field}, k={k}): target nnz/row={nnz:.1f} build={build_seconds[rid]:.1f}s "

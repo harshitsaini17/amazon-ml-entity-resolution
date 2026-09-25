@@ -307,7 +307,9 @@ def _run_reverse(vecs, s1: pl.DataFrame, pool: pl.DataFrame, cfg, split: str,
     s1_ids = s1.get_column("entity_id")
     k = int(cfg.stage2.k_reverse)
     chunk_rows = int(cfg.stage2.query_chunk_rows)
-    threads = int(cfg.stage2.threads)
+    # Reverse accumulates over the S1 matrix, not the pool, so it is small enough
+    # for threads to pay off where they cost the forward direction time.
+    threads = int(cfg.stage2.threads_reverse)
     parts: list[pl.DataFrame] = []
     n_hits = 0
     for start in range(0, pool.height, chunk_rows):

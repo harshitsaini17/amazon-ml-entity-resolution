@@ -1,0 +1,8 @@
+=== probe test/france field=addr k=50 max_df=0.1 threads=12 ===
+available RAM: 11.31 GB
+s1=259,452  pool=1,434,993
+pool matrix built, rss=0.91GB
+
+--- batch size sweep (threshold=0) ---
+n=   200:    2.11s -> 10.531 ms/query  (1.00x vs n=200)  hits=10,000 rss=1.01GB
+n= 1,000:   10.17s -> 10.173 ms/query  (1.04x vs n=200)  hits=50,000 rss=1.01GB

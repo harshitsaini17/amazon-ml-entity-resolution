@@ -80,6 +80,15 @@ stage2:
   # bandwidth-bound kernel moves with pool size, which france (1.4M) understates
   # next to india (4.7M). 1 is the safer side of a tie.
   threads: 1
+  # The reverse retriever wants the OPPOSITE setting, measured on the same group:
+  # R4 ran 0.61 ms/query at 12 threads and 1.63 ms/query at 1, while forward R2 ran
+  # 10.47 at 12 and 5.22 at 1. Same kernel, opposite direction. That is the bandwidth
+  # story rather than an exception to it: a forward query accumulates over the whole
+  # pool (1.4M records for france), so 12 private accumulators thrash L3, while a
+  # reverse query accumulates over the S1 matrix (259k), small enough that 12 threads
+  # stay near cache and the extra cores are free. One global value is wrong for one
+  # direction whichever way it is set, so each direction gets its own.
+  threads_reverse: 12
   # An empty address forces a zero address block, so a combined cosine could never
   # exceed 0.5 and would penalise every empty-address entity. For those pairs
   # cos_comb falls back to cos_name.

@@ -1,0 +1,27 @@
+=== probe_prune test/france n=300 k=50 ===
+s1=300 pool=1,434,993
+
+--- name ---
+ max_df    vocab  nnz/row  ms/query  overlap@k  top1_same  empty
+    1.0   16,934     14.6     5.635      1.000      1.000      0
+    0.3   16,934     14.6     5.435      1.000      1.000      0
+    0.1   16,917     12.5     3.371      0.859      0.380      0
+   0.05   16,888     10.6     2.318      0.729      0.240      3
+   0.03   16,827      8.2     1.405      0.584      0.173      3
+   0.02   16,730      5.7     0.732      0.406      0.093     20
+   0.01   16,609      4.0     0.291      0.273      0.053     42
+
+--- addr ---
+ max_df    vocab  nnz/row  ms/query  overlap@k  top1_same  empty
+    1.0   12,051     30.4    28.708      1.000      1.000      0
+    0.3   12,044     27.4    22.006      0.962      0.767      0
+    0.1   11,973     16.4     5.525      0.642      0.360      0
+   0.05   11,904     11.4     3.136      0.498      0.277      0
+   0.03   11,839      9.0     1.886      0.440      0.250      0
+   0.02   11,785      7.7     1.251      0.414      0.190      1
+   0.01   11,629      5.6     0.575      0.370      0.130      7
+
+overlap@k is measured against max_df=1.0, the config as committed. It is a
+retrieval-agreement proxy, not recall against ground truth: a pruned setting
+could in principle drop a distractor and raise true recall. Only the train val
+labels can settle that, which is what G2.1 does.

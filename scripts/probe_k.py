@@ -82,6 +82,22 @@ def main() -> None:
               f"hits={sim.nnz:,}", flush=True)
         del sim
 
+    # Does n_threads do anything? 16.5 ms/query of wall time on 12 threads is ~200 ms of
+    # CPU for a row with ~29 non-zeros, which is high enough to suspect the kernel is
+    # running on one core. A wheel built without OpenMP accepts n_threads and ignores it
+    # silently. If 1 and 12 time the same, the ceiling here is ~12x and every projection
+    # in reports/stage2_projection.md is wrong by that factor.
+    print("\n--- thread scaling at k=50 ---", flush=True)
+    base = None
+    for nt in (1, 2, 6, 12):
+        t = time.perf_counter()
+        sim = sp_matmul_topn(qm, pool_t, top_n=50, sort=True, n_threads=nt)
+        dt = time.perf_counter() - t
+        base = dt if base is None else base
+        print(f"n_threads={nt:>3}: {dt:7.2f}s -> {dt / n_q * 1e3:6.3f} ms/query  "
+              f"speedup vs 1 thread: {base / dt:4.2f}x  hits={sim.nnz:,}", flush=True)
+        del sim
+
     print("\n--- threshold sanity at k=50 ---", flush=True)
     full = n_q * 50
     for th in (0.3, 0.5, 0.9):

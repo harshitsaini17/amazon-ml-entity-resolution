@@ -1,0 +1,31 @@
+=== extension modules ===
+pkg dir: /home/vashu/workspace/hackathone/amazon-ml/business_entity_resolution/.venv/lib/python3.11/site-packages/sparse_dot_topn
+  ext: lib/_sparse_dot_topn_core.cpython-311-x86_64-linux-gnu.so
+=== OpenMP linkage ===
+-- .venv/lib/python3.11/site-packages/sparse_dot_topn.libs/libgomp-e985bcbb.so.1.0.0
+   NO OpenMP in ldd output
+-- .venv/lib/python3.11/site-packages/sparse_dot_topn/lib/_sparse_dot_topn_core.cpython-311-x86_64-linux-gnu.so
+	libgomp-e985bcbb.so.1.0.0 => /home/vashu/workspace/hackathone/amazon-ml/business_entity_resolution/.venv/lib/python3.11/site-packages/sparse_dot_topn/lib/../../sparse_dot_topn.libs/libgomp-e985bcbb.so.1.0.0 (0x00007f212e000000)
+=== probe ===
+=== probe_k test/france n=5000 max_df=0.1 threads=12 ===
+s1=259,452 pool=1,434,993
+matrices built, rss=1.03GB
+
+--- k sweep (no threshold) ---
+k= 50:   83.53s -> 16.706 ms/query  hits=250,000
+k= 20:   84.33s -> 16.866 ms/query  hits=100,000
+k= 10:   83.70s -> 16.739 ms/query  hits=50,000
+k=  5:   83.25s -> 16.650 ms/query  hits=25,000
+
+--- thread scaling at k=50 ---
+n_threads=  1:   48.38s ->  9.676 ms/query  speedup vs 1 thread: 1.00x  hits=250,000
+n_threads=  2:   47.94s ->  9.588 ms/query  speedup vs 1 thread: 1.01x  hits=250,000
+n_threads=  6:   73.05s -> 14.609 ms/query  speedup vs 1 thread: 0.66x  hits=250,000
+n_threads= 12:   83.29s -> 16.658 ms/query  speedup vs 1 thread: 0.58x  hits=250,000
+
+--- threshold sanity at k=50 ---
+threshold=0.3:   83.46s -> 16.693 ms/query  hits=249,752 (99.9% of k*n)
+threshold=0.5:   83.18s -> 16.637 ms/query  hits=128,814 (51.5% of k*n)
+threshold=0.9:   86.60s -> 17.320 ms/query  hits=12,469 (5.0% of k*n)
+
+If hits do NOT fall at threshold=0.9, the argument is being ignored and no threshold measurement in this session means anything.
