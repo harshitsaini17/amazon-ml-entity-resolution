@@ -164,6 +164,15 @@ def merge_candidates(hits: pl.DataFrame, cfg,
 _LONG_RANKS = {"R1": "rank_r1", "R2": "rank_r2", "R3": "rank_r3", "R4": "rev_rank"}
 
 
+def _empty_candidates() -> pl.DataFrame:
+    """A zero-row frame with the frozen candidate schema."""
+    return pl.DataFrame(schema={c: t for c, t in zip(
+        CANDIDATE_COLUMNS,
+        [pl.String, pl.String, pl.Int8, pl.String, pl.Float32,
+         pl.Float32, pl.Float32, pl.Int32, pl.Int32, pl.Int32,
+         pl.Boolean, pl.Int32, pl.Int32])})
+
+
 def candidates_dir(cfg, split: str) -> Path:
     """`candidates.parquet` is a Hive-partitioned directory, not a single file.
 
@@ -350,6 +359,19 @@ def run(cfg, split: str, mode: str) -> dict:
     total = 0
     for country in iter_countries(cfg, split):
         with step(f"stage2 merge {split} {mode} country={country}"):
+            safe = quote(country, safe="") or "_empty"
+            part_meta = {"config_hash": cfg.hash, "stage": "2", "split": split,
+                         "mode": mode, "country": country}
+            if not any(part_path(cfg, split, rid, country).exists() for rid in _LONG_RANKS):
+                # No retriever wrote anything for this country, so it can have no
+                # candidates. Fitting its vectorizers first would cost minutes and GBs
+                # (us is 6M records) to produce the same empty result.
+                write_parquet(_empty_candidates(),
+                              target / f"country={safe}" / "part_00000.parquet",
+                              metadata=part_meta)
+                metrics["countries"][country] = {"queries": 0, "candidates": 0, "parts": 1,
+                                                 "skipped": "no search parts"}
+                continue
             frame = country_frame(cfg, split, country)
             vecs = fit_country_vectorizers(frame.get_column("name_core").to_list(),
                                            frame.get_column("address_norm").to_list(), cfg)
@@ -361,9 +383,6 @@ def run(cfg, split: str, mode: str) -> dict:
             # Vectorised once per country, not once per block: this used to transform
             # the whole country inside the block loop, ~8 times over for India.
             matrices = country_matrices(frame, vecs)
-            safe = quote(country, safe="") or "_empty"
-            part_meta = {"config_hash": cfg.hash, "stage": "2", "split": split,
-                         "mode": mode, "country": country}
             kept = 0
             written = 0
             cap_stats: dict = {}
@@ -396,13 +415,9 @@ def run(cfg, split: str, mode: str) -> dict:
                 # A country with no candidates still needs one file: the readers glob
                 # for parquet under the directory, and an empty directory would make
                 # them fail to find a schema rather than return no rows.
-                write_parquet(
-                    pl.DataFrame(schema={c: t for c, t in zip(
-                        CANDIDATE_COLUMNS,
-                        [pl.String, pl.String, pl.Int8, pl.String, pl.Float32,
-                         pl.Float32, pl.Float32, pl.Int32, pl.Int32, pl.Int32,
-                         pl.Boolean, pl.Int32, pl.Int32])}),
-                    target / f"country={safe}" / "part_00000.parquet", metadata=part_meta)
+                write_parquet(_empty_candidates(),
+                              target / f"country={safe}" / "part_00000.parquet",
+                              metadata=part_meta)
             metrics["countries"][country] = {
                 "queries": country_queries.len(), "candidates": kept,
                 "parts": max(written, 1),

@@ -190,7 +190,11 @@ _ROWS = [
     ("S1-1", 1, "us",     "acme traders",   "12 mg road",   "clear"),
     ("S1-2", 1, "us",     "beta foods",     "9 park ave",   "clear"),
     ("S1-3", 1, "france", "gamma sarl",     "3 rue de la paix", "clear"),
-    ("S1-4", 1, "us",     "delta corp",     "",             "empty"),
+    # "zeta" is shared with S3-2 on purpose: word tokens only match whole words, so
+    # a name sharing nothing retrieves nothing and this row could not show that R1
+    # queries an empty-address entity while R2 skips it. char_wb used to match it on
+    # fragments ("eta" in "zeta metals"), which was noise the test depended on.
+    ("S1-4", 1, "us",     "zeta corp",      "",             "empty"),
     # S1-5 exists so two entities are allocated `fit`, which is what
     # test_fit_sample_is_a_stable_subset_when_the_cap_bites needs to compare a cap of 1
     # against a cap of 2.
@@ -243,9 +247,16 @@ def _part(cfg, split, rid, country) -> pl.DataFrame:
     return pl.read_parquet(part_path(cfg, split, rid, country))
 
 
+def _forward_enabled(cfg) -> tuple[str, ...]:
+    """Forward retrievers the config actually runs. `k_comb: 0` disables R3."""
+    return tuple(rid for rid, _field, attr in
+                 (("R1", "name", "k_name"), ("R2", "addr", "k_addr"), ("R3", "comb", "k_comb"))
+                 if int(getattr(cfg.stage2, attr)) > 0)
+
+
 def test_run_writes_a_part_per_retriever_per_country(cfg):
     run(cfg, "train", "full")
-    for rid in ("R1", "R2", "R3", "R4"):
+    for rid in _forward_enabled(cfg) + ("R4",):
         for country in ("us", "france"):
             assert part_path(cfg, "train", rid, country).exists(), f"{rid}/{country} missing"
 
@@ -254,7 +265,7 @@ def test_forward_hits_stay_inside_one_country(cfg):
     """Every retriever searches within a country. A cross-country hit means the pool was
     built wrong, and gate G1.4 (100% of true pairs share a country) would be worthless."""
     run(cfg, "train", "full")
-    for rid in ("R1", "R2", "R3"):
+    for rid in _forward_enabled(cfg):
         us = _part(cfg, "train", rid, "us")
         assert set(us.get_column("cand_id").to_list()) <= {"S2-1", "S2-2", "S3-1", "S3-2"}
         fr = _part(cfg, "train", rid, "france")
@@ -277,9 +288,14 @@ def test_r4_queries_every_pool_record_against_all_s1(cfg):
     metrics = run(cfg, "train", "full")
     rev = pl.read_parquet(Path(cfg.paths.artifacts) / "train" / "reverse_top.parquet")
     assert rev.columns == ["cand_id", "s1_id", "cos_comb", "rank"]
-    assert set(rev.get_column("cand_id").to_list()) == {
+    assert set(rev.get_column("cand_id").to_list()) <= {
         "S2-1", "S2-2", "S2-3", "S3-1", "S3-2", "S3-3"}
+    # The direct evidence that every pool record was searched. A record is queried even
+    # when it returns nothing: under word tokens a pool record sharing no whole word with
+    # any S1 has an orthogonal vector, so "queried" and "has a hit" are not the same
+    # claim, and only the first is R4's contract.
     assert metrics["countries"]["us"]["retrievers"]["R4"]["queries"] == 4
+    assert metrics["countries"]["france"]["retrievers"]["R4"]["queries"] == 2
 
 
 def test_ranks_start_at_one_and_are_contiguous_per_query(cfg):
@@ -303,7 +319,8 @@ def test_rerunning_search_produces_byte_identical_parts(cfg):
     run(cfg, "train", "full")
     first = digest()
     run(cfg, "train", "full")
-    assert digest() == first and len(first) == 8
+    expected = len(_forward_enabled(cfg) + ("R4",)) * 2      # retrievers x countries
+    assert digest() == first and len(first) == expected
 
 
 def test_test_split_runs_without_a_split_file(cfg):
@@ -434,3 +451,26 @@ def test_backends_are_recorded_for_every_country(cfg):
     for entry in metrics["backend_by_country"].values():
         assert set(entry) == {"name", "addr"}
         assert entry["name"]["backend"] in {"tfidf", "hashing"}
+
+
+def test_r3_is_skipped_when_k_comb_is_zero_and_runs_when_it_is_not(cfg, tmp_path):
+    """`k_comb: 0` turns R3 off. The retriever must be skipped outright, not run with
+    k=0: sp_matmul_topn corrupts the heap at k=0 rather than returning nothing."""
+    import yaml as _yaml
+
+    from src.config import load_config as _load
+
+    metrics = run(cfg, "train", "full")
+    assert int(cfg.stage2.k_comb) == 0, "shipped config is expected to disable R3"
+    assert metrics["countries"]["us"]["retrievers"]["R3"] == {"skipped": "k<=0"}
+    assert not part_path(cfg, "train", "R3", "us").exists()
+
+    tree = _yaml.safe_load(Path(cfg._raw_path).read_text()) if hasattr(cfg, "_raw_path") else None
+    tree = tree or _yaml.safe_load((tmp_path / "cfg.yaml").read_text())
+    tree["stage2"]["k_comb"] = 5
+    path = tmp_path / "cfg_r3.yaml"
+    path.write_text(_yaml.safe_dump(tree))
+    on = _load(path)
+    metrics = run(on, "train", "full")
+    assert "skipped" not in metrics["countries"]["us"]["retrievers"]["R3"]
+    assert part_path(on, "train", "R3", "us").exists()

@@ -65,8 +65,22 @@ stage1:
 stage2:
   # Name and address get DIFFERENT representations, measured per field on both labeled
   # countries (reports/calib/analyzer_*.log, summarised in reports/stage2_projection.md).
-  ngram_range: [3, 3]
-  analyzer: char_wb
+  # NAME uses word tokens too. Measured per field on both labeled countries
+  # (reports/calib/name_*.log): char_wb 3-grams cost name 75.13 ms/query on us and
+  # 15.11 on india, while word tokens cost 2.12 and 0.23 -- 35x and 66x cheaper -- for
+  # union recall that is identical on us (0.9574) and marginally better on india
+  # (0.9184 -> 0.9189). Name-alone recall is within noise on us (0.6337 -> 0.6282) and
+  # higher on india (0.4083 -> 0.4175).
+  #
+  # After the address fix, name was 83% of forward cost (75.13 vs 20.76 ms/query on us)
+  # while carrying the smaller share of recall. The G2.5 report's conclusion that "names
+  # are fine, the whole runtime problem is one retriever" was true only of char_wb
+  # address; with address on word tokens the same pathology was left sitting in name.
+  #
+  # `word 1-2` is again rejected: no cheaper than `word 1` (2.11 vs 2.12 ms/query),
+  # slightly worse recall, and a 1.03M vocabulary for nothing.
+  ngram_range: [1, 1]
+  analyzer: word
   # Address uses word tokens. char_wb 3-grams on addresses generate fragments (" ro",
   # "oad") shared by a large share of a country's records, and that density is what made
   # address retrieval scale as pool^1.79 -- the whole of the G2.5 runtime problem.
@@ -91,7 +105,12 @@ stage2:
   min_df: 2
   k_name: 50
   k_addr: 50
-  k_comb: 50
+  # 0 disables R3. It costs about as much as R1+R2 together (hstack is additive,
+  # measured 206.41 vs 204.02 ms/query) and buys +0.0355 recall_micro over R1+R2
+  # (reports/calib/r3_india.log). Halving forward cost doubles how many entities can be
+  # searched in the remaining wall-clock, and an unsearched entity scores 0 -- which
+  # costs far more than 3.6 recall points on the entities that are searched.
+  k_comb: 0
   k_reverse: 5
   k_total: 100
   hard_cap: 150
@@ -113,7 +132,7 @@ stage2:
   # Per country rather than global so the sample cannot be starved by country order.
   # Selection is by seeded md5 of entity_id, so it is stable across runs and a smaller
   # cap yields a subset of a larger one.
-  query_cap_per_country: 25000
+  query_cap_per_country: 0
   hashing_fallback_features: 4194304    # 2^22
   vocab_max_features: 2000000           # switch to HashingVectorizer above this
   # Measured, not assumed: sp_matmul_topn is memory-bandwidth bound, so threads

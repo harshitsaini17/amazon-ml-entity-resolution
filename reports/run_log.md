@@ -76,3 +76,14 @@
 | 2026-09-26 01:30:11 | c0b8108 | stage1 run split=test mode=full | 129.6s | 1.70 GB | 9.10 GB | 9.11 GB |
 | 2026-09-26 01:38:28 | de7ae18 | verify1 mode=dev | 20.5s | 7.40 GB | 10.53 GB | 10.53 GB |
 | 2026-09-26 01:39:36 | de7ae18 | verify1 mode=full | 20.5s | 7.19 GB | 10.70 GB | 10.78 GB |
+| 2026-09-26 12:24:02 | c10be25 | stage2 merge train full country=india | 85.2s | 2.36 GB | 3.22 GB | 3.35 GB |
+| 2026-09-26 12:24:02 | c10be25 | stage2 merge train full country=us | 0.0s | 2.36 GB | 2.36 GB | 3.35 GB |
+| 2026-09-26 12:24:02 | c10be25 | stage2m run split=train mode=full | 87.2s | 2.36 GB | 3.28 GB | 3.35 GB |
+| 2026-09-26 12:25:54 | c10be25 | stage2b score S_A split=train | 2.9s | 3.43 GB | 4.06 GB | 4.07 GB |
+| 2026-09-26 12:25:59 | c10be25 | stage2b score S_B split=train | 4.9s | 3.72 GB | 4.39 GB | 4.40 GB |
+| 2026-09-26 12:25:59 | c10be25 | stage2b tune | 0.0s | 3.72 GB | 3.72 GB | 4.40 GB |
+| 2026-09-26 12:25:59 | c10be25 | stage2b run split=train mode=full | 10.8s | 3.72 GB | 4.39 GB | 4.40 GB |
+| 2026-09-26 12:26:17 | c10be25 | stage2b score S_A split=train | 2.7s | 3.12 GB | 4.27 GB | 4.27 GB |
+| 2026-09-26 12:26:22 | c10be25 | stage2b score S_B split=train | 5.1s | 3.74 GB | 4.14 GB | 4.27 GB |
+| 2026-09-26 12:28:05 | c10be25 | stage2b tune | 102.7s | 1.94 GB | 3.74 GB | 4.27 GB |
+| 2026-09-26 12:28:05 | c10be25 | stage2b run split=train mode=full | 114.3s | 2.20 GB | 4.27 GB | 4.27 GB |

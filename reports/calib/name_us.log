@@ -1,0 +1,16 @@
+=== probe_analyzer train/us field=name n=600 k=50 threads=1 ===
+pool=6,186,873 queries=600 rss=2.72GB
+queries with reachable truth: 565  links: 1,993
+
+addr baseline (word (1, 1)): 20.76 ms/query  recall_micro=0.8956  (60s)
+
+analyzer                   vocab  nnz/row  ms/query   r_name  r_union  empty
+char_wb 3 (committed)     25,272     14.9     75.13   0.6337   0.9574      0
+char_wb 4                222,286     12.7     19.53   0.6126   0.9553      0
+char_wb 5                751,423     10.4      5.63   0.5916   0.9533      0
+word 1                   173,808      2.1      2.12   0.6282   0.9574      0
+word 1-2               1,034,352      3.2      2.11   0.6232   0.9563      0
+
+Recall is against ground truth on one country of one split. `empty` matters:
+a word analyzer can leave a short text with no in-vocabulary token at all,
+which retrieves nothing and is invisible in a cost table.

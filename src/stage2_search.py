@@ -422,6 +422,13 @@ def run(cfg, split: str, mode: str) -> dict:
 
             for rid, field, k_attr in _FORWARD:
                 k = int(getattr(cfg.stage2, k_attr))
+                if k <= 0:
+                    # Retriever disabled by config. The retriever is skipped entirely
+                    # rather than run with k=0: sp_matmul_topn corrupts the heap at k=0
+                    # (munmap_chunk: invalid pointer), and _pair_frame already treats a
+                    # missing part as "this retriever contributed nothing".
+                    per_country["retrievers"][rid] = {"skipped": "k<=0"}
+                    continue
                 per_country["retrievers"][rid] = _timed(
                     rid, lambda rid=rid, field=field, k=k: _run_forward(
                         rid, field, k, vecs, queries, pool, cfg, split, country))
