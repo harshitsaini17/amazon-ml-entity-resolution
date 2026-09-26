@@ -2,7 +2,7 @@
 dataset
 artifacts/
 # Submission TSVs are regenerated and large (candidate_pairs can reach ~2 GB)
-output/*.tsv
+output/
 # Python
 .venv/
 __pycache__/
@@ -11,3 +11,7 @@ __pycache__/
 
 # Transient run logs from background full-mode runs; metrics live in reports/
 logs/
+
+# Crash dumps and submission packages
+core.*
+*_submission.zip
