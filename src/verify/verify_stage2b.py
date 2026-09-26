@@ -67,7 +67,11 @@ def verify(cfg, mode: str) -> tuple[dict, bool]:
                  "status": "PASS" if violations == 0 else "FAIL"})
 
     # --- G2b.3: beat the all-empty baseline on val by a clear margin
-    tr = read_json(f"reports/stage2b_run_train_{mode}.json")
+    # The submission comes from Stage 3 when it has been trained, else from Stage 2b;
+    # judge whichever produced it.
+    s3 = Path(f"reports/stage3_run_train_{mode}.json")
+    tr = read_json(s3 if s3.exists() else f"reports/stage2b_run_train_{mode}.json")
+    metrics["val_source"] = "stage3" if s3.exists() else "stage2b"
     base, got = tr.get("all_empty_baseline", 0.0), tr.get("best", {}).get("macro_f05", 0.0)
     metrics["val_macro_f05"] = got
     metrics["all_empty_baseline"] = base

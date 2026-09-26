@@ -301,7 +301,12 @@ def _run_test(cfg, metrics: dict) -> dict:
     pred: dict[str, set[str]] = {}
     with step("stage3 score+decide split=test"):
         for part in _part_files(cfg, "test"):
-            f = build_features(pl.read_parquet(part), text)
+            cands = pl.read_parquet(part)
+            if cands.height == 0:
+                # A country with no candidates (merge skipped it) predicts nothing;
+                # its entities still get empty rows from write_submission.
+                continue
+            f = build_features(cands, text)
             scored = f.select("s1_id", "cand_id").with_columns(
                 pl.Series("score", model.predict_proba(_matrix(f))[:, 1].astype(np.float64)))
             # Parts hold complete s1 blocks, so per-entity rules see every candidate.
