@@ -27,7 +27,7 @@ import polars as pl
 from rapidfuzz import fuzz, process
 from sklearn.ensemble import HistGradientBoostingClassifier
 
-from src.io_utils import step, write_json
+from src.io_utils import step, write_json, write_parquet
 from src.metrics import f05_breakdown, macro_f05
 from src.stage2b_baseline import (_all_s1, _apply_best, _part_files, tune,
                                   write_submission)
@@ -48,6 +48,10 @@ FEATURES = (
 
 def model_path(cfg) -> Path:
     return Path(cfg.paths.artifacts) / "stage3_model.joblib"
+
+
+def val_scores_path(cfg) -> Path:
+    return Path(cfg.paths.artifacts) / "train" / "stage3_val_scores.parquet"
 
 
 def best_path(cfg) -> Path:
@@ -231,6 +235,12 @@ def _run_train(cfg, mode: str, metrics: dict) -> dict:
                            section=cfg.stage3)
     best = {k: best[k] for k in ("score", "rule", "t1", "t2", "alpha", "macro_f05")}
     pred = _apply_best(scored_b, best)
+    # Out-of-sample scores for src.evaluate_layers: the saved model is refit on both
+    # halves, so re-scoring val with it later would be in-sample and flatter the model.
+    write_parquet(scored_b.with_columns(
+                      pl.Series("y", y[b_mask]).cast(pl.Int8)),
+                  val_scores_path(cfg),
+                  metadata={"config_hash": cfg.hash, "stage": "3", "half": "B"})
     singles = [q for q in b_ids if not truth_b.get(q)]
     full_pred = {q: pred.get(q, set()) for q in b_ids}
     full_truth = {q: truth_b.get(q, set()) for q in b_ids}

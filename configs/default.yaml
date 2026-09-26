@@ -196,3 +196,19 @@ gates:
   g1_4_min_same_country_share: 0.999
   g2_2_recall_pass: 0.97
   g2_2_recall_warn: 0.95
+
+# Layer-by-layer evaluation (python -m src.run --evaluate). Report-only: nothing here
+# changes what any stage produces, so it sits outside the candidate-hash subtrees.
+evaluate:
+  # L1: share of true pairs whose two records normalize to the same country. Every
+  # retriever searches inside one country, so a pair split across two is unreachable.
+  country_block_min_share: 0.999
+  # L2m: recall the K_total cap may cost relative to the union of all retrievers.
+  cap_loss_warn: 0.01
+  # L3: out-of-sample ROC AUC of the pair classifier below which the model is suspect.
+  model_min_auc: 0.95
+  # L5: per-country share of test S1 with at least one candidate. Below this the
+  # country's search is probably unfinished and it will score near zero.
+  min_country_coverage: 0.9
+  # Rows written to each reports/layers/debug/*.tsv error sample.
+  n_debug_rows: 200
