@@ -256,6 +256,54 @@ reports/stage3_best.json
 
 ---
 
+## Running on a Kaggle GPU
+
+The slow step is the Stage 2 candidate search, a sparse matrix product. It can run on
+an NVIDIA GPU through CuPy.
+
+- **The GPU helps here:** the Stage 2 search, on both train and test.
+- **The GPU doesn't help here:** Stage 3 model training takes about a minute on CPU.
+
+The notebook `notebooks/kaggle_pipeline.ipynb` runs the whole pipeline on Kaggle:
+
+1. **Upload the dataset.** Upload the challenge's `dataset` folder, holding `train/`,
+   `test/` and all 7 TSVs, as a private Kaggle dataset.
+2. **Create a notebook.** In Kaggle, choose New Notebook → File → Import Notebook,
+   and pick `notebooks/kaggle_pipeline.ipynb`.
+3. **Set the notebook up:**
+   - Add Input: the dataset from step 1.
+   - Settings → Accelerator: GPU T4 x2 (or P100).
+   - Settings → Internet: On.
+   - Private repo only: add a token as the `GITHUB_TOKEN` secret.
+4. **Run all.** Then Save Version, so `/kaggle/working` is kept. The outputs are:
+   - `submission/matching_results.tsv` and `submission/candidate_pairs.tsv`
+   - the trained model
+   - `search_test.tar.gz`, which Step 8 onwards can reuse
+
+To use the GPU outside Kaggle, set one environment variable. It doesn't change any
+setting or result hash, so files made on the GPU and on the CPU mix freely.
+
+```bash
+pip install cupy-cuda12x==13.6.0     # match your CUDA major version
+BER_GPU=1 scripts/pipeline.sh search --split test --countries india
+```
+
+Kaggle limits to plan around:
+- **Session:** 12 hours.
+- **Weekly GPU quota:** about 30 hours.
+- **RAM:** about 30 GB.
+- **Saved output:** 20 GB.
+
+If the full test search won't fit in one session, set `COUNTRIES` in the notebook's
+first cell. Then run one country per session and combine the `search_test` archives,
+as described in "Using more than one computer".
+
+The GPU keeps the top-k per query exactly like the CPU kernel. A test checks this:
+`src/tests/test_gpu_topk.py`, and the notebook runs the same check on the real GPU.
+Past that, the float32 sums may differ in the last bit, which can reorder exact ties.
+
+---
+
 ## Troubleshooting
 
 | problem | fix |

@@ -47,6 +47,17 @@ def pool_matrix_t(pool: sp.csr_matrix) -> sp.csr_matrix:
     return pool.T.tocsr()
 
 
+def _gpu_enabled() -> bool:
+    """`BER_GPU=1` routes top-k through CuPy on a CUDA GPU (Kaggle, Colab).
+
+    An environment switch rather than a config key: it changes where the arithmetic
+    runs, not what is retrieved, so it must not change the config hash that the merge
+    and G2.4 compare. A CPU part and a GPU part of the same config are interchangeable.
+    """
+    import os
+    return os.environ.get("BER_GPU", "0") == "1"
+
+
 def topk_t(queries: sp.csr_matrix, pool_t: sp.csr_matrix, k: int,
            threads: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Top-k cosine per query row against an already-transposed pool.
@@ -70,6 +81,9 @@ def topk_t(queries: sp.csr_matrix, pool_t: sp.csr_matrix, k: int,
     n_pool = pool_t.shape[1]
     if n_queries == 0 or n_pool == 0:
         return _EMPTY_I, _EMPTY_I, _EMPTY_F
+    if _gpu_enabled():
+        from src.gpu_topk import topk_t_gpu
+        return topk_t_gpu(queries, pool_t, min(k, n_pool))
     sim = sp_matmul_topn(queries, pool_t, top_n=min(k, n_pool),
                          sort=True, n_threads=threads).tocoo()
     if sim.nnz == 0:
