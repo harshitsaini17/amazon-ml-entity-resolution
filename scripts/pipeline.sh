@@ -11,7 +11,7 @@
 #   scripts/pipeline.sh evaluate [L1,L4]      # per-layer evaluation, reports/layers/
 #   scripts/pipeline.sh validate              # official validator on output/*.tsv
 #   scripts/pipeline.sh package TEAM          # build TEAM_submission.zip
-#   scripts/pipeline.sh all                   # setup, train, test, evaluate, validate
+#   scripts/pipeline.sh all                   # setup, prepare, train, evaluate, test, validate
 #
 # Environment:
 #   PY          python to use (default .venv/bin/python)
@@ -32,10 +32,19 @@ log() { printf '\n==> %s\n' "$*" >&2; }
 run() { log "python -m src.run $*"; "$PY" -m src.run "$@" "${EXTRA_ARGS[@]}"; }
 
 check_data() {
-    local d
-    for d in dataset/train dataset/test; do
-        [[ -d "$d" ]] || { echo "missing $ROOT/$d: link or copy the challenge dataset there" >&2; exit 2; }
+    local f missing=0
+    for f in train/train_source1.tsv train/train_source2.tsv train/train_source3.tsv \
+             train/train_ground_truth.tsv \
+             test/test_source1.tsv test/test_source2.tsv test/test_source3.tsv; do
+        if [[ ! -f "dataset/$f" ]]; then
+            echo "missing dataset/$f" >&2
+            missing=1
+        fi
     done
+    if [[ "$missing" -ne 0 ]]; then
+        echo "put the challenge TSVs under $ROOT/dataset/{train,test}/ (see README step 3)" >&2
+        exit 2
+    fi
 }
 
 cmd_setup() {
@@ -113,6 +122,6 @@ case "${1:-}" in
     evaluate)    shift; cmd_evaluate "$@" ;;
     validate)    shift; cmd_validate "$@" ;;
     package)     shift; cmd_package "$@" ;;
-    all)         shift; cmd_setup; cmd_prepare; cmd_train; cmd_test; cmd_evaluate; cmd_validate ;;
+    all)         shift; cmd_setup; cmd_prepare; cmd_train; cmd_evaluate; cmd_test; cmd_validate ;;
     *) sed -n '2,22p' "$0" >&2; exit 2 ;;
 esac
