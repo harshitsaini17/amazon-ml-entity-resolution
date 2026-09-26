@@ -1,0 +1,36 @@
+{
+  "candidates": 12387070,
+  "config_hash": "6764c52bc499",
+  "countries": {
+    "france": {
+      "candidates": 12387070,
+      "mean_per_s1": 47.74,
+      "n_protected_dropped": 0,
+      "n_s1_truncated_by_hard_cap": 0,
+      "parts": 3,
+      "queries": 259452
+    },
+    "india": {
+      "candidates": 0,
+      "parts": 1,
+      "queries": 0,
+      "skipped": "no search parts"
+    },
+    "us": {
+      "candidates": 0,
+      "parts": 1,
+      "queries": 0,
+      "skipped": "no search parts"
+    }
+  },
+  "mean_per_s1": 7.15,
+  "mode": "full",
+  "n_query_s1": 1732544,
+  "parts_checked": 1,
+  "split": "test",
+  "tsv": {
+    "non_empty": 259434,
+    "path": "output/candidate_pairs.tsv",
+    "rows": 1732544
+  }
+}

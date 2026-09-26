@@ -1,0 +1,25 @@
+{
+  "candidates": 2417855,
+  "config_hash": "80a32fe74199",
+  "countries": {
+    "india": {
+      "candidates": 2417855,
+      "mean_per_s1": 27.49,
+      "n_protected_dropped": 0,
+      "n_s1_truncated_by_hard_cap": 0,
+      "parts": 1,
+      "queries": 87959
+    },
+    "us": {
+      "candidates": 0,
+      "parts": 1,
+      "queries": 0,
+      "skipped": "no search parts"
+    }
+  },
+  "mean_per_s1": 10.99,
+  "mode": "full",
+  "n_query_s1": 220004,
+  "parts_checked": 2,
+  "split": "train"
+}

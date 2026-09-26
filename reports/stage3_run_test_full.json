@@ -1,0 +1,23 @@
+{
+  "best": {
+    "alpha": 0.7,
+    "macro_f05": 0.9117109306787919,
+    "rule": "D3",
+    "score": "GBM",
+    "t1": 0.575,
+    "t2": 0.1
+  },
+  "candidate_tsv": {
+    "non_empty": 259434,
+    "path": "output/candidate_pairs.tsv",
+    "rows": 1732544
+  },
+  "config_hash": "6764c52bc499",
+  "mode": "full",
+  "n_predicted_non_empty": 204985,
+  "split": "test",
+  "submission": {
+    "path": "output/matching_results.tsv",
+    "rows": 1732544
+  }
+}

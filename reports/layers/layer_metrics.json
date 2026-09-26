@@ -1,0 +1,86 @@
+{
+  "config_hash": "6764c52bc499",
+  "gates": [
+    {
+      "gate": "L1 country block (train true pairs)",
+      "measured": "100.0000% (0 of 7,638,365 pairs split)",
+      "status": "PASS",
+      "threshold": ">= 99.9000% of true pairs in one country"
+    },
+    {
+      "gate": "L1 train S1 with an empty country pool",
+      "measured": "0",
+      "status": "PASS",
+      "threshold": "0 (an S1 whose country has no S2/S3 records can match nothing)"
+    },
+    {
+      "gate": "L1 train empty name_core",
+      "measured": "0.0000%",
+      "status": "PASS",
+      "threshold": "below 0.5000%"
+    },
+    {
+      "gate": "L1 test S1 with an empty country pool",
+      "measured": "0",
+      "status": "PASS",
+      "threshold": "0 (an S1 whose country has no S2/S3 records can match nothing)"
+    },
+    {
+      "gate": "L1 test empty name_core",
+      "measured": "0.0000%",
+      "status": "PASS",
+      "threshold": "below 0.5000%"
+    },
+    {
+      "gate": "L1 open-set countries",
+      "measured": "test-only: ['france']",
+      "status": "PASS",
+      "threshold": "test-only countries still normalized"
+    }
+  ],
+  "layers": {
+    "L1": {
+      "countries": {
+        "test": {
+          "france": {
+            "empty_core_share": 0.0,
+            "pool": 1434993,
+            "s1": 259452
+          },
+          "india": {
+            "empty_core_share": 0.0,
+            "pool": 4717565,
+            "s1": 809986
+          },
+          "us": {
+            "empty_core_share": 0.0,
+            "pool": 3817031,
+            "s1": 663106
+          }
+        },
+        "train": {
+          "india": {
+            "empty_core_share": 0.0,
+            "pool": 4133346,
+            "s1": 883188
+          },
+          "us": {
+            "empty_core_share": 0.0,
+            "pool": 6186873,
+            "s1": 1323633
+          }
+        }
+      },
+      "country_block": {
+        "same_country_share": 1.0,
+        "split_across_countries": 0,
+        "true_pairs": 7638365
+      },
+      "test_only_countries": [
+        "france"
+      ]
+    }
+  },
+  "n_fail": 0,
+  "n_warn": 0
+}

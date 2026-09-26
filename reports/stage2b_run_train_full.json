@@ -1,0 +1,36 @@
+{
+  "all_empty_baseline": 0.05464,
+  "best": {
+    "alpha": 0.8,
+    "macro_f05": 0.6030791093264175,
+    "rule": "D3",
+    "score": "S_A",
+    "t1": 0.45,
+    "t2": 0.45
+  },
+  "breakdown": {
+    "macro_f05": 0.6030791093264086,
+    "macro_f05_non_singletons": 0.6332816168723114,
+    "macro_f05_singletons": 0.08052708638360176,
+    "n_entities": 25000,
+    "n_non_singletons": 23634,
+    "n_pred_entities_not_in_truth": 0,
+    "n_singletons": 1366,
+    "non_singleton_empty_pred_share": 0.009435558940509436,
+    "pair_precision": 0.6456958627091853,
+    "pair_recall": 0.5938047992616521,
+    "singleton_non_empty_pred_share": 0.9194729136163983
+  },
+  "config_hash": "80a32fe74199",
+  "d3_ran": true,
+  "grid_rows": 4590,
+  "macro_f05_recomputed": 0.6030791093264086,
+  "mode": "full",
+  "n_truth_links": 86680,
+  "n_tuning_entities": 25000,
+  "query_cap_per_country": 25000,
+  "split": "train",
+  "tuned_countries": [
+    "india"
+  ]
+}

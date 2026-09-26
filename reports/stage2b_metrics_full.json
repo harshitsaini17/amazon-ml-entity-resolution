@@ -1,0 +1,39 @@
+{
+  "all_empty_baseline": 0.05427473583093179,
+  "config_hash": "6764c52bc499",
+  "gates": [
+    {
+      "gate": "G2b.1 official validator",
+      "measured": "exit=0: PASS \u2014 no blocking issues found. Safe to submit.",
+      "status": "PASS",
+      "threshold": "exit 0 (PASS, safe to submit)"
+    },
+    {
+      "gate": "G2b.2 matches subset of candidates",
+      "measured": "0 of 620,110 predicted ids absent from candidates",
+      "status": "PASS",
+      "threshold": "0 violations"
+    },
+    {
+      "gate": "G2b.3 beats predicting nothing",
+      "measured": "best=0.9117 vs all-empty=0.0543 (+0.8574)",
+      "status": "PASS",
+      "threshold": "val macro F0.5 clearly above the all-empty baseline"
+    }
+  ],
+  "mode": "full",
+  "n_non_empty": 204985,
+  "n_rows": 1732544,
+  "subset_violations": 0,
+  "val_macro_f05": 0.9117109306787919,
+  "val_source": "stage3",
+  "validator_exit": 0,
+  "validator_tail": [
+    "  required S1 entities: 1732544",
+    "  matching_results.tsv: 1732544 rows (1527559 empty, 204985 non-empty).",
+    "  candidate_pairs.tsv: 1732544 rows (1473110 empty, 259434 non-empty).",
+    "",
+    "WARNING: ID-existence check is OFF (the default) \u2014 not checking that matched/candidate IDs exist in the test set. Every other rule is still checked. Re-run with --check-ids to enable it (needs test_source2/3.tsv; uses more memory). A nonexistent ID only lowers your score, never rejects your submission.",
+    "PASS \u2014 no blocking issues found. Safe to submit."
+  ]
+}

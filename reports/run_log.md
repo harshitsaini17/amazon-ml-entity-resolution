@@ -87,3 +87,42 @@
 | 2026-09-26 12:26:22 | c10be25 | stage2b score S_B split=train | 5.1s | 3.74 GB | 4.14 GB | 4.27 GB |
 | 2026-09-26 12:28:05 | c10be25 | stage2b tune | 102.7s | 1.94 GB | 3.74 GB | 4.27 GB |
 | 2026-09-26 12:28:05 | c10be25 | stage2b run split=train mode=full | 114.3s | 2.20 GB | 4.27 GB | 4.27 GB |
+| 2026-09-26 12:52:35 | 7d03151 | stage3 features split=train | 63.6s | 5.84 GB | 6.77 GB | 6.78 GB |
+| 2026-09-26 12:53:16 | 7d03151 | stage3 fit half A | 38.0s | 1.25 GB | 2.07 GB | 6.78 GB |
+| 2026-09-26 12:54:17 | 7d03151 | stage3 tune half B | 51.0s | 1.31 GB | 1.56 GB | 6.78 GB |
+| 2026-09-26 12:55:34 | 7d03151 | stage3 refit on all | 71.3s | 1.27 GB | 2.55 GB | 6.78 GB |
+| 2026-09-26 12:55:35 | 7d03151 | stage3 run split=train mode=full | 253.3s | 1.21 GB | 6.76 GB | 6.78 GB |
+| 2026-09-26 12:56:42 | 7d03151 | stage3 features split=train | 22.2s | 6.01 GB | 7.00 GB | 7.01 GB |
+| 2026-09-26 12:57:19 | 7d03151 | stage3 fit half A | 35.2s | 1.20 GB | 2.10 GB | 7.01 GB |
+| 2026-09-26 12:58:21 | 7d03151 | stage3 tune half B | 51.1s | 1.26 GB | 1.51 GB | 7.01 GB |
+| 2026-09-26 12:59:32 | 7d03151 | stage3 refit on all | 65.0s | 1.24 GB | 2.55 GB | 7.01 GB |
+| 2026-09-26 12:59:32 | 7d03151 | stage3 run split=train mode=full | 193.6s | 1.23 GB | 6.99 GB | 7.01 GB |
+| 2026-09-26 13:00:10 | 7d03151 | stage3 features split=train | 22.4s | 6.00 GB | 6.98 GB | 7.00 GB |
+| 2026-09-26 13:00:55 | 7d03151 | stage3 fit half A | 43.9s | 1.20 GB | 2.13 GB | 7.00 GB |
+| 2026-09-26 13:02:00 | 7d03151 | stage3 tune half B | 50.3s | 1.27 GB | 1.51 GB | 7.00 GB |
+| 2026-09-26 13:03:50 | 7d03151 | stage3 refit on all | 102.5s | 1.29 GB | 2.57 GB | 7.00 GB |
+| 2026-09-26 13:03:50 | 7d03151 | stage3 run split=train mode=full | 244.0s | 1.27 GB | 6.99 GB | 7.00 GB |
+| 2026-09-26 13:10:34 | e0b6afb | stage2 merge test full country=france | 36.6s | 2.10 GB | 3.29 GB | 3.31 GB |
+| 2026-09-26 13:10:34 | e0b6afb | stage2 merge test full country=india | 0.0s | 2.10 GB | 2.10 GB | 3.31 GB |
+| 2026-09-26 13:10:34 | e0b6afb | stage2 merge test full country=us | 0.0s | 2.10 GB | 2.10 GB | 3.31 GB |
+| 2026-09-26 13:10:35 | e0b6afb | stage2m run split=test mode=full | 38.0s | 0.87 GB | 3.30 GB | 3.31 GB |
+| 2026-09-26 13:13:49 | e0b6afb | stage3 score+decide split=test | 191.7s | 5.60 GB | 8.89 GB | 8.90 GB |
+| 2026-09-26 13:13:49 | e0b6afb | stage3 run split=test mode=full | 192.9s | 5.60 GB | 8.89 GB | 8.90 GB |
+| 2026-09-26 13:14:21 | e0b6afb | verify2b mode=full | 27.1s | 0.14 GB | 0.14 GB | 0.14 GB |
+| 2026-09-26 13:19:41 | e0b6afb | stage3 score+decide split=test | 158.7s | 4.50 GB | 8.81 GB | 8.88 GB |
+| 2026-09-26 13:19:44 | e0b6afb | stage3 run split=test mode=full | 163.3s | 4.72 GB | 8.83 GB | 8.88 GB |
+| 2026-09-26 13:20:11 | e0b6afb | verify2b mode=full | 25.5s | 0.27 GB | 2.58 GB | 2.59 GB |
+| 2026-09-26 13:52:44 | f1501d1 | stage2 search test full country=france | 4733.2s | 1.70 GB | 2.58 GB | 2.58 GB |
+| 2026-09-26 21:47:10 | f1501d1 | evaluate L0 | 4.4s | 1.69 GB | 1.74 GB | 1.74 GB |
+| 2026-09-26 21:47:17 | f1501d1 | evaluate L1 | 7.0s | 2.51 GB | 3.57 GB | 3.57 GB |
+| 2026-09-26 21:47:19 | f1501d1 | evaluate L2 | 1.5s | 1.07 GB | 2.51 GB | 3.57 GB |
+| 2026-09-26 21:47:22 | f1501d1 | evaluate L2m | 3.4s | 1.18 GB | 1.50 GB | 3.57 GB |
+| 2026-09-26 21:47:30 | f1501d1 | evaluate L5 | 8.0s | 0.64 GB | 1.32 GB | 3.57 GB |
+| 2026-09-26 21:48:10 | f1501d1 | stage3 features split=train | 21.6s | 5.84 GB | 7.05 GB | 7.11 GB |
+| 2026-09-26 21:48:46 | f1501d1 | stage3 fit half A | 34.0s | 1.14 GB | 1.97 GB | 7.11 GB |
+| 2026-09-26 21:49:35 | f1501d1 | stage3 tune half B | 40.6s | 1.21 GB | 1.46 GB | 7.11 GB |
+| 2026-09-26 21:50:52 | f1501d1 | stage3 refit on all | 69.6s | 1.21 GB | 2.29 GB | 7.11 GB |
+| 2026-09-26 21:50:52 | f1501d1 | stage3 run split=train mode=full | 185.5s | 1.20 GB | 7.06 GB | 7.11 GB |
+| 2026-09-26 21:50:56 | f1501d1 | evaluate L3 | 0.6s | 0.53 GB | 0.62 GB | 0.69 GB |
+| 2026-09-26 21:50:57 | f1501d1 | evaluate L4 | 1.7s | 1.46 GB | 1.76 GB | 1.84 GB |
+| 2026-09-26 21:57:00 | f1501d1 | evaluate L1 | 5.0s | 1.82 GB | 3.45 GB | 3.45 GB |
