@@ -1,6 +1,6 @@
 """Single CLI entry point. Stages are idempotent and read the previous stage's Parquet.
 
-    python -m src.run --stage 0|1|2|2b --split train|test --mode dev|full
+    python -m src.run --stage 0|1|2|2m|2b|3 --split train|test --mode dev|full
     python -m src.run --verify 0|1|2|2b --mode dev|full
     python -m src.run --report
 
@@ -26,6 +26,8 @@ STAGE_MODULES = {
     # has to be re-run (a changed cap, a fixed bug) must not drag the search with it.
     "2m": "src.stage2_merge",
     "2b": "src.stage2b_baseline",
+    # Pair classifier + tuned decision; replaces 2b's submission when run after it.
+    "3": "src.stage3_model",
 }
 # Only stages that own gates get a verifier. 2m has none of its own: it writes
 # candidates.parquet, which stage 2's gates (G2.1-G2.5) judge.

@@ -216,12 +216,17 @@ class _Flat:
 
 
 def tune(scored: dict[str, pl.DataFrame], truth: dict[str, set[str]], cfg,
-         run_d3: bool, all_s1: list[str]) -> tuple[pl.DataFrame, dict]:
-    """Sweep the grid for every score x rule; return the table and the overall best."""
-    g = cfg.stage2b.grid
+         run_d3: bool, all_s1: list[str], section=None) -> tuple[pl.DataFrame, dict]:
+    """Sweep the grid for every score x rule; return the table and the overall best.
+
+    `section` is the config block holding `grid` and `alpha_values` (default
+    `cfg.stage2b`); Stage 3 passes its own, since model probabilities want a wider grid.
+    """
+    section = section if section is not None else cfg.stage2b
+    g = section.grid
     ts = [round(g.t_min + i * g.t_step, 6)
           for i in range(int(round((g.t_max - g.t_min) / g.t_step)) + 1)]
-    alphas = list(cfg.stage2b.alpha_values)
+    alphas = list(section.alpha_values)
     rows: list[dict] = []
 
     for which, frame in scored.items():

@@ -176,6 +176,17 @@ stage2b:
   grid: {t_min: 0.30, t_max: 0.95, t_step: 0.025}
   alpha_values: [0.80, 0.90, 0.95]
 
+stage3:
+  # Probabilities spread over (0, 1), unlike cosines, so the grid starts lower.
+  grid: {t_min: 0.10, t_max: 0.90, t_step: 0.025}
+  alpha_values: [0.50, 0.70, 0.85]
+  model:
+    learning_rate: 0.1
+    max_iter: 1500         # upper bound; early stopping on a 10% slice of half A
+    max_leaf_nodes: 63
+    min_samples_leaf: 40
+    l2_regularization: 1.0
+
 gates:
   # The spec's published row counts include the header line, so data rows run
   # one short. G0.1 allows that difference and nothing larger.
