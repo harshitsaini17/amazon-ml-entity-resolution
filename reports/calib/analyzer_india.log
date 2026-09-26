@@ -1,0 +1,7 @@
+=== probe_analyzer train/india n=600 k=50 threads=1 ===
+pool=4,133,346 queries=600 rss=2.23GB
+queries with reachable truth: 567  links: 2,084
+
+name baseline: 32.82 ms/query  recall_micro=0.4083  (100s)
+
+analyzer                   vocab  nnz/row  ms/query   r_addr  r_union  empty

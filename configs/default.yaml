@@ -19,9 +19,13 @@ ingest:
 split:
   val_modulus: 100
   val_threshold: 10            # md5(entity_id) % 100 < 10 -> val
-  # Stage 2 runs on all val S1 plus this many randomly sampled fit S1 (seed 42),
-  # not all 2.2M, to fit the machine. Same code and config as test, so H7 holds.
-  fit_sample_size: 400000
+  # Stage 2 runs on all val S1 plus this many randomly sampled fit S1 (seed 42).
+  # Set to 0: the fit sample exists only to give Phase B a training set, and Phase B is
+  # out of Phase A scope, while G2.5 measured it at ~73 h of a ~299 h projection. The
+  # recall gates G2.1-G2.3 read val labels, so val alone leaves them fully intact.
+  # The sampling mechanism stays in query_ids and stays tested; restore a value here to
+  # re-enable it. Same code and config as test either way, so H7 still holds.
+  fit_sample_size: 0
 
 dev:
   n_queries: 50000

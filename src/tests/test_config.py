@@ -31,7 +31,10 @@ def test_expected_row_counts_match_measured_dataset():
 
 
 def test_fit_sample_size_is_configured_not_hardcoded():
-    assert load_config(CFG).split.fit_sample_size == 400_000
+    # 0 disables the Phase B fit sample; see the comment in configs/default.yaml. The
+    # sampling mechanism is still exercised by
+    # test_fit_sample_is_a_stable_subset_when_the_cap_bites, which overrides the value.
+    assert load_config(CFG).split.fit_sample_size == 0
 
 
 def test_config_is_frozen_so_the_hash_cannot_go_stale():

@@ -190,6 +190,10 @@ _ROWS = [
     ("S1-2", 1, "us",     "beta foods",     "9 park ave",   "clear"),
     ("S1-3", 1, "france", "gamma sarl",     "3 rue de la paix", "clear"),
     ("S1-4", 1, "us",     "delta corp",     "",             "empty"),
+    # S1-5 exists so two entities are allocated `fit`, which is what
+    # test_fit_sample_is_a_stable_subset_when_the_cap_bites needs to compare a cap of 1
+    # against a cap of 2.
+    ("S1-5", 1, "us",     "epsilon retail", "77 main st",   "clear"),
     ("S2-1", 2, "us",     "acme trader",    "12 mg rd",     "clear"),
     ("S2-2", 2, "us",     "beta food",      "9 park avenue", "clear"),
     ("S2-3", 2, "france", "gamma sarl",     "3 rue de la paix", "clear"),
@@ -221,8 +225,12 @@ def cfg(tmp_path, monkeypatch):
                              "address_norm": pl.String, "addr_tier": pl.String}
                      ).write_parquet(adir / "norm.parquet")
     tdir = Path(conf.paths.artifacts) / "train"
-    pl.DataFrame({"entity_id": ["S1-1", "S1-2", "S1-3", "S1-4"],
-                  "split": ["val", "fit", "val", "fit"]}).write_parquet(tdir / "split.parquet")
+    # S1-4 is val because it is the empty-address subject and fit_sample_size is 0, so a
+    # fit entity is never queried and the invariant could not be exercised. S1-2 stays
+    # fit, which keeps one row proving fit entities are excluded.
+    pl.DataFrame({"entity_id": ["S1-1", "S1-2", "S1-3", "S1-4", "S1-5"],
+                  "split": ["val", "fit", "val", "val", "fit"]}).write_parquet(
+                      tdir / "split.parquet")
     pl.DataFrame({"s1_id": ["S1-1", "S1-1", "S1-3"],
                   "match_id": ["S2-1", "S3-1", "S2-3"],
                   "match_source": pl.Series([2, 3, 2], dtype=pl.Int8)}
@@ -301,16 +309,22 @@ def test_test_split_runs_without_a_split_file(cfg):
     """No split.parquet outside train. Every S1 of the split is a query."""
     assert not (Path(cfg.paths.artifacts) / "test" / "split.parquet").exists()
     metrics = run(cfg, "test", "full")
-    assert metrics["n_query_s1"] == 4
+    assert metrics["n_query_s1"] == 5      # no split file, so every S1 is a query
     assert metrics["fit_sample_size"] is None
 
 
-def test_train_queries_are_all_val_plus_a_capped_fit_sample(cfg):
+def test_train_queries_are_val_only_while_the_fit_sample_is_disabled(cfg):
+    """fit_sample_size is 0, so train searches val and nothing else.
+
+    The fit sample fed Phase B, which Phase A does not build, and it measured ~73 h of
+    the G2.5 projection. G2.1-G2.3 read val labels, so dropping it costs no gate.
+    """
     ids = query_ids(cfg, "train", "full")
     assert ids.get_column("entity_id").is_sorted()
-    assert set(ids.filter(pl.col("split") == "val").get_column("entity_id")) == {"S1-1", "S1-3"}
-    # fit_sample_size (400k) exceeds the 2 fit rows here, so all of them are kept.
-    assert ids.height == 4
+    assert set(ids.filter(pl.col("split") == "val").get_column("entity_id")) == {
+        "S1-1", "S1-3", "S1-4"}
+    assert (ids.get_column("split") == "val").all()      # S1-2 is fit, so it is absent
+    assert ids.height == 3
 
 
 def test_fit_sample_is_a_stable_subset_when_the_cap_bites(cfg, tmp_path):

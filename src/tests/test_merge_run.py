@@ -75,8 +75,12 @@ def cfg(tmp_path, monkeypatch):
                              "address_norm": pl.String, "addr_tier": pl.String}
                      ).write_parquet(adir / "norm.parquet")
     tdir = Path(conf.paths.artifacts) / "train"
+    # All val: fit_sample_size is 0, so a fit entity is never queried, and these tests
+    # need every fixture S1 to reach the merge (S1-4 is the empty-address subject, and
+    # the digest test's block count depends on three us queries at query_chunk_rows=2).
+    # test_search covers fit exclusion.
     pl.DataFrame({"entity_id": _S1_IDS,
-                  "split": ["val", "fit", "val", "fit"]}).write_parquet(tdir / "split.parquet")
+                  "split": ["val"] * len(_S1_IDS)}).write_parquet(tdir / "split.parquet")
     pl.DataFrame({"s1_id": ["S1-1", "S1-1", "S1-3"],
                   "match_id": ["S2-1", "S3-1", "S2-3"],
                   "match_source": pl.Series([2, 3, 2], dtype=pl.Int8)}
