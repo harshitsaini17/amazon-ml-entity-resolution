@@ -206,6 +206,27 @@ def query_ids(cfg, split: str, mode: str) -> pl.DataFrame:
     return pl.concat([val, fit]).sort("entity_id")
 
 
+def _cap_queries(queries: pl.DataFrame, cfg) -> pl.DataFrame:
+    """Keep at most `stage2.query_cap_per_country` of one country's queries.
+
+    Selection is by seeded md5 of entity_id, not `DataFrame.sample` and not `head`:
+    row order must not decide the sample, and a smaller cap must give a subset of a
+    larger one so two runs at different caps stay comparable.
+
+    Reducing queries leaves recall unbiased -- each surviving query still searches the
+    whole pool -- and costs submission coverage instead. See configs/default.yaml.
+    """
+    cap = int(cfg.stage2.query_cap_per_country)
+    if cap <= 0 or queries.height <= cap:
+        return queries
+    keys = _md5_hex(queries.get_column("entity_id").to_list(), f"{cfg.seed}:qcap:")
+    return (queries.with_columns(keys.alias("_h"))
+            .sort("_h", "entity_id")
+            .head(cap)
+            .drop("_h")
+            .sort("entity_id"))       # positional indices must follow entity order
+
+
 def _dev_pool_mask(frame: pl.DataFrame, cfg, split: str, query_ids_set: pl.Series) -> pl.Series:
     """Dev-mode pool: the true matches of the sampled queries, plus a seeded 25% of the
     other pool records in the country.
@@ -362,6 +383,8 @@ def run(cfg, split: str, mode: str) -> dict:
             if mode == "dev":
                 pool = pool.filter(_dev_pool_mask(pool, cfg, split, query_set))
             queries = s1.filter(pl.col("entity_id").is_in(query_set.implode()))
+            n_before_cap = queries.height
+            queries = _cap_queries(queries, cfg)
 
             # Fit on S1 and pool of this country together: both sides of a comparison
             # have to live in one vector space.
@@ -381,7 +404,9 @@ def run(cfg, split: str, mode: str) -> dict:
             gc.collect()
 
             per_country: dict = {"s1_rows": s1.height, "pool_rows": pool.height,
-                                 "queries": queries.height, "fit_seconds": fit_seconds,
+                                 "queries": queries.height,
+                                 "queries_before_cap": n_before_cap,
+                                 "fit_seconds": fit_seconds,
                                  "fit_rss_gb": round(current_rss_gb(), 2),
                                  "retrievers": {}}
             def _timed(rid: str, fn) -> dict:

@@ -74,6 +74,23 @@ stage2:
   hard_cap: 150
   keep_top_per_retriever: 10
   query_chunk_rows: 100000
+  # Cap the number of S1 entities searched per country. 0 means no cap.
+  #
+  # This is the one honest way to shrink Stage 2 on a small machine: it reduces QUERIES,
+  # never the pool, so every query still searches all of its country's pool records and
+  # the measured recall is an unbiased estimate of full-scale recall. Cutting the pool
+  # instead (what `dev` mode does) removes distractors while keeping true matches, which
+  # inflates recall -- every dev metrics file says so.
+  #
+  # What it does cost is COVERAGE, not validity: an S1 that is never searched gets an
+  # empty row in the submission, which the validator accepts ("empty = no match") and
+  # which scores zero. So this trades leaderboard score for wall-clock, and leaves the
+  # full run a one-line config change on a larger machine.
+  #
+  # Per country rather than global so the sample cannot be starved by country order.
+  # Selection is by seeded md5 of entity_id, so it is stable across runs and a smaller
+  # cap yields a subset of a larger one.
+  query_cap_per_country: 25000
   hashing_fallback_features: 4194304    # 2^22
   vocab_max_features: 2000000           # switch to HashingVectorizer above this
   # Measured, not assumed: sp_matmul_topn is memory-bandwidth bound, so threads

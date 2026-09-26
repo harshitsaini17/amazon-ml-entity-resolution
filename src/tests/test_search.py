@@ -180,7 +180,8 @@ import yaml                                                            # noqa: E
 from pathlib import Path                                               # noqa: E402
 
 from src.config import load_config                                     # noqa: E402
-from src.stage2_search import part_path, query_ids, run, search_dir    # noqa: E402
+from src.stage2_search import (_cap_queries, part_path, query_ids, run,  # noqa: E402
+                               search_dir)
 
 # Two countries, one of them absent from any label file, to prove the loop never
 # depends on a country being known in advance.
@@ -341,6 +342,82 @@ def test_fit_sample_is_a_stable_subset_when_the_cap_bites(cfg, tmp_path):
         picks[size] = got.get_column("entity_id").to_list()
         assert query_ids(conf, "train", "full").equals(query_ids(conf, "train", "full"))
     assert set(picks[1]) < set(picks[2])
+
+
+def _cfg_with(tmp_path, monkeypatch, **stage2):
+    """The shipped config with stage2 overrides, paths left pointing at tmp_path."""
+    tree = yaml.safe_load(Path("configs/default.yaml").read_text())
+    tree["paths"]["artifacts"] = str(tmp_path / "artifacts")
+    tree["stage2"].update(stage2)
+    p = tmp_path / f"cfg_{'_'.join(f'{k}{v}' for k, v in stage2.items())}.yaml"
+    p.write_text(yaml.safe_dump(tree))
+    return load_config(p)
+
+
+def _queries(n: int) -> pl.DataFrame:
+    return pl.DataFrame({"entity_id": [f"S1-{i}" for i in range(n)],
+                         "split": ["val"] * n})
+
+
+def test_query_cap_of_zero_means_no_cap(tmp_path, monkeypatch):
+    conf = _cfg_with(tmp_path, monkeypatch, query_cap_per_country=0)
+    q = _queries(50)
+    assert _cap_queries(q, conf).equals(q)
+
+
+def test_query_cap_leaves_a_smaller_set_untouched(tmp_path, monkeypatch):
+    conf = _cfg_with(tmp_path, monkeypatch, query_cap_per_country=100)
+    q = _queries(7)
+    assert _cap_queries(q, conf).equals(q)
+
+
+def test_query_cap_truncates_and_stays_sorted_by_entity_id(tmp_path, monkeypatch):
+    """Positional row indices index into the matrices, so the survivors must come back
+    in entity_id order, not in md5 order."""
+    conf = _cfg_with(tmp_path, monkeypatch, query_cap_per_country=10)
+    got = _cap_queries(_queries(200), conf)
+    assert got.height == 10
+    assert got.get_column("entity_id").is_sorted()
+
+
+def test_query_cap_is_deterministic_and_nests(tmp_path, monkeypatch):
+    """Two runs at one cap agree, and a smaller cap is a subset of a larger one.
+
+    Without nesting, a run at cap 5,000 and a run at cap 25,000 would search
+    overlapping-but-different entities and their recall numbers would not be comparable.
+    """
+    q = _queries(500)
+    picks = {}
+    for cap in (5, 50):
+        conf = _cfg_with(tmp_path, monkeypatch, query_cap_per_country=cap)
+        first = _cap_queries(q, conf)
+        assert first.equals(_cap_queries(q, conf))
+        picks[cap] = set(first.get_column("entity_id").to_list())
+    assert picks[5] < picks[50]
+
+
+def test_query_cap_does_not_depend_on_row_order(tmp_path, monkeypatch):
+    """A country that happens to arrive in a different order must yield the same sample,
+    or the cap would silently change what gets searched when upstream sorting changes."""
+    conf = _cfg_with(tmp_path, monkeypatch, query_cap_per_country=20)
+    q = _queries(300)
+    shuffled = q.sample(fraction=1.0, shuffle=True, seed=7)
+    assert _cap_queries(q, conf).equals(_cap_queries(shuffled, conf))
+
+
+def test_query_cap_applies_per_country_and_is_recorded(cfg, tmp_path):
+    """A cap of 1 leaves one query in each country, not one query overall."""
+    tree = yaml.safe_load((tmp_path / "cfg.yaml").read_text())
+    tree["stage2"]["query_cap_per_country"] = 1
+    p = tmp_path / "cfg_cap1.yaml"
+    p.write_text(yaml.safe_dump(tree))
+    conf = load_config(p)
+    metrics = run(conf, "train", "full")
+    # Fixture train val is S1-1 and S1-4 (us) plus S1-3 (france).
+    assert metrics["countries"]["us"]["queries"] == 1
+    assert metrics["countries"]["us"]["queries_before_cap"] == 2
+    assert metrics["countries"]["france"]["queries"] == 1
+    assert metrics["countries"]["france"]["queries_before_cap"] == 1
 
 
 def test_dev_mode_keeps_true_matches_and_flags_its_own_optimism(cfg):
