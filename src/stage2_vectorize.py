@@ -139,7 +139,8 @@ class CountryVectorizers:
         return sp.hstack([n * SQRT_HALF, a * SQRT_HALF], format="csr", dtype=np.float32)
 
 
-def _fit_one(texts: list[str], cfg) -> tuple[_Fitted, str, int]:
+def _fit_one(texts: list[str], cfg, analyzer: str,
+             ngram_range: tuple[int, int]) -> tuple[_Fitted, str, int]:
     """Fit one field's space, falling back to hashing when TF-IDF will not do.
 
     Two distinct fallback triggers, both real:
@@ -150,9 +151,9 @@ def _fit_one(texts: list[str], cfg) -> tuple[_Fitted, str, int]:
     The fallback bounds the *vocabulary*, not the number of non-zeros in any matrix.
     Peak memory during search is controlled by chunking the queries, not by this.
     """
-    shared = dict(analyzer=cfg.stage2.analyzer,
-                  ngram_range=tuple(cfg.stage2.ngram_range),
-                  dtype=np.float32)
+    # Per field: name uses char_wb 3-grams, address uses word tokens. See the comment
+    # in configs/default.yaml for the measurement behind the split.
+    shared = dict(analyzer=analyzer, ngram_range=tuple(ngram_range), dtype=np.float32)
     try:
         tf = TfidfVectorizer(min_df=cfg.stage2.min_df, sublinear_tf=True, **shared)
         tf.fit(texts)
@@ -173,8 +174,10 @@ def _fit_one(texts: list[str], cfg) -> tuple[_Fitted, str, int]:
 def fit_country_vectorizers(names: Sequence[str | None], addrs: Sequence[str | None],
                             cfg) -> CountryVectorizers:
     """Fit both fields for one country. Pass every record of that country, all sources."""
-    nv, nb, nf = _fit_one(_texts(names), cfg)
-    av, ab, af = _fit_one(_texts(addrs), cfg)
+    nv, nb, nf = _fit_one(_texts(names), cfg, cfg.stage2.analyzer,
+                          tuple(cfg.stage2.ngram_range))
+    av, ab, af = _fit_one(_texts(addrs), cfg, cfg.stage2.addr_analyzer,
+                          tuple(cfg.stage2.addr_ngram_range))
     return CountryVectorizers(nv, av, nb, ab, nf, af)
 
 

@@ -63,8 +63,31 @@ stage1:
     clear_min_content_tokens_no_postcode: 5
 
 stage2:
+  # Name and address get DIFFERENT representations, measured per field on both labeled
+  # countries (reports/calib/analyzer_*.log, summarised in reports/stage2_projection.md).
   ngram_range: [3, 3]
   analyzer: char_wb
+  # Address uses word tokens. char_wb 3-grams on addresses generate fragments (" ro",
+  # "oad") shared by a large share of a country's records, and that density is what made
+  # address retrieval scale as pool^1.79 -- the whole of the G2.5 runtime problem.
+  # Word tokens are ~5x sparser on both countries (india 45.1 -> 8.9 nnz/row, us
+  # 26.8 -> 5.5), about 3x off total forward cost.
+  #
+  # Recall does NOT improve uniformly, and the honest summary is that it is roughly
+  # neutral: address recall_micro goes 0.8095 -> 0.8498 on india but 0.9092 -> 0.8956 on
+  # us. Adopted anyway because with query_cap_per_country the binding constraint is
+  # coverage, not recall-per-query: ~3x cheaper means ~3x more entities searched, and an
+  # unsearched entity scores zero, which costs far more than 1.4 points on one country.
+  #
+  # `word 1-2` was rejected twice over: worse recall on both countries, and a 2.5-2.9M
+  # vocabulary that would breach vocab_max_features and silently fall back to hashing.
+  #
+  # Known limitation, not yet measured: sklearn's default word token_pattern requires two
+  # or more word characters, so a bare house number ("5") is dropped from the address
+  # vector. `empty` was 0 on both countries, so no record lost its vector entirely, and
+  # house_number/digit_groups survive as their own Stage 1 columns for Stage 2b rules.
+  addr_analyzer: word
+  addr_ngram_range: [1, 1]
   min_df: 2
   k_name: 50
   k_addr: 50

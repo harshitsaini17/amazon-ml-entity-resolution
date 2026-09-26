@@ -5,3 +5,12 @@ queries with reachable truth: 565  links: 1,993
 name baseline: 98.89 ms/query  recall_micro=0.6337  (178s)
 
 analyzer                   vocab  nnz/row  ms/query   r_addr  r_union  empty
+char_wb 3 (committed)     17,979     26.8    159.85   0.9092   0.9654      0
+char_wb 4                121,277     21.5     57.49   0.8876   0.9579      0
+char_wb 5                349,277     17.2     34.34   0.8680   0.9513      0
+word 1                   240,083      5.5     20.42   0.8956   0.9574      0
+word 1-2               2,527,175      9.7     20.55   0.8620   0.9498      0
+
+Recall is against ground truth on one country of one split. `empty` matters:
+a word analyzer can leave a short address with no in-vocabulary token at all,
+which retrieves nothing and is invisible in a cost table.

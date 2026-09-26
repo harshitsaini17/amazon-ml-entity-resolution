@@ -20,6 +20,10 @@ class C:
     class stage2:
         ngram_range = [3, 3]
         analyzer = "char_wb"
+        # Address uses word tokens in production, so the stub does too: these tests
+        # should exercise the representation that ships.
+        addr_analyzer = "word"
+        addr_ngram_range = [1, 1]
         min_df = 2
         hashing_fallback_features = 4096
         vocab_max_features = 1_000_000
@@ -64,7 +68,7 @@ def test_matrices_are_float32_and_l2_normalised():
 def test_hashing_fallback_when_vocabulary_too_large():
     class Small(C):
         class stage2(C.stage2):
-            vocab_max_features = 5      # force the fallback
+            vocab_max_features = 1      # force the fallback
 
     v = fit_country_vectorizers(NAMES, ADDRS, Small)
     assert v.backend == "hashing"
@@ -84,8 +88,11 @@ def test_fallback_transform_does_not_call_transform_on_the_tuple():
     tuple has to happen before any .transform call, or every fallback country dies
     with AttributeError: 'tuple' object has no attribute 'transform'."""
     class Small(C):
+        # 1, not a larger number: address uses word tokens and its vocabulary here is 3
+        # terms, so a threshold of 5 sent only `name` down the fallback path and this
+        # test quietly stopped covering `addr`. Any vocabulary of 2+ terms exceeds 1.
         class stage2(C.stage2):
-            vocab_max_features = 5
+            vocab_max_features = 1
 
     v = fit_country_vectorizers(NAMES, ADDRS, Small)
     assert isinstance(v.name_vec, tuple) and isinstance(v.addr_vec, tuple)
@@ -98,17 +105,18 @@ def test_fallback_transform_does_not_call_transform_on_the_tuple():
 def test_fallback_width_is_the_configured_feature_count():
     class Small(C):
         class stage2(C.stage2):
-            vocab_max_features = 5
+            vocab_max_features = 1
             hashing_fallback_features = 1024
 
     v = fit_country_vectorizers(NAMES, ADDRS, Small)
     assert v.transform_name(NAMES).shape[1] == 1024
+    assert v.transform_addr(ADDRS).shape[1] == 1024      # both fields, not just name
 
 
 def test_combined_identity_holds_in_the_fallback_too():
     class Small(C):
         class stage2(C.stage2):
-            vocab_max_features = 5
+            vocab_max_features = 1
 
     v = fit_country_vectorizers(NAMES, ADDRS, Small)
     comb = v.transform_combined(NAMES, ADDRS, [not a for a in ADDRS])
