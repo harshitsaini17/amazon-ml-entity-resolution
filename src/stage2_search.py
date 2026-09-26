@@ -361,10 +361,38 @@ def _run_reverse(vecs, s1: pl.DataFrame, pool: pl.DataFrame, cfg, split: str,
     return {"queries": pool.height, "hits": n_hits, "k": k}
 
 
-def run(cfg, split: str, mode: str) -> dict:
-    """Stage 2 search: R1-R4 per country, parts on disk, plus reverse_top.parquet."""
+def _expected_parts(cfg, split: str, country: str) -> list[Path]:
+    """Every part a finished search of `country` leaves on disk under this config."""
+    rids = [rid for rid, _field, attr in _FORWARD if int(getattr(cfg.stage2, attr)) > 0]
+    return [part_path(cfg, split, rid, country) for rid in (*rids, "R4")]
+
+
+def part_is_done(cfg, path: Path) -> bool:
+    """A part exists and was written under this config.
+
+    Parts are written atomically at the end of a retriever, so an existing file is a
+    finished one. A part from another config does not count: the merge would reject it
+    anyway (check_part_provenance), so resuming past it would only move the failure.
+    """
+    from src.io_utils import read_parquet_metadata
+    return path.exists() and read_parquet_metadata(path).get("config_hash") == cfg.hash
+
+
+def country_is_done(cfg, split: str, country: str) -> bool:
+    return all(part_is_done(cfg, p) for p in _expected_parts(cfg, split, country))
+
+
+def run(cfg, split: str, mode: str, resume: bool = False,
+        countries: Sequence[str] | None = None) -> dict:
+    """Stage 2 search: R1-R4 per country, parts on disk, plus reverse_top.parquet.
+
+    `resume` skips a country whose parts are already complete under this config, so a
+    run killed after hours continues where it stopped. `countries` restricts the loop to
+    the named (normalized) countries, which lets several machines each search a subset
+    and pool the parts afterwards.
+    """
     metrics: dict = {"split": split, "mode": mode, "config_hash": cfg.hash,
-                     "countries": {}, "backend_by_country": {}}
+                     "countries": {}, "backend_by_country": {}, "skipped_countries": []}
     if mode == "dev":
         metrics["mode_note"] = "dev numbers are optimistic: reduced distractor pool"
 
@@ -375,7 +403,18 @@ def run(cfg, split: str, mode: str) -> dict:
     metrics["fit_sample_size"] = int(cfg.split.fit_sample_size) if split == "train" else None
     query_set = queries_all.get_column("entity_id")
 
-    for country in iter_countries(cfg, split):
+    all_countries = iter_countries(cfg, split)
+    if countries is not None:
+        unknown = sorted(set(countries) - set(all_countries))
+        if unknown:
+            raise ValueError(f"countries {unknown} are not in {split} norm.parquet; "
+                             f"known: {all_countries}")
+        all_countries = [c for c in all_countries if c in set(countries)]
+    for country in all_countries:
+        if resume and country_is_done(cfg, split, country):
+            print(f"[stage2] resume: {country!r} already searched, skipping", flush=True)
+            metrics["skipped_countries"].append(country)
+            continue
         with step(f"stage2 search {split} {mode} country={country}"):
             frame = country_frame(cfg, split, country)
             s1 = frame.filter(pl.col("source") == 1)
@@ -429,11 +468,17 @@ def run(cfg, split: str, mode: str) -> dict:
                     # missing part as "this retriever contributed nothing".
                     per_country["retrievers"][rid] = {"skipped": "k<=0"}
                     continue
+                if resume and part_is_done(cfg, part_path(cfg, split, rid, country)):
+                    per_country["retrievers"][rid] = {"skipped": "resume: part exists"}
+                    continue
                 per_country["retrievers"][rid] = _timed(
                     rid, lambda rid=rid, field=field, k=k: _run_forward(
                         rid, field, k, vecs, queries, pool, cfg, split, country))
-            per_country["retrievers"]["R4"] = _timed(
-                "R4", lambda: _run_reverse(vecs, s1, pool, cfg, split, country))
+            if resume and part_is_done(cfg, part_path(cfg, split, "R4", country)):
+                per_country["retrievers"]["R4"] = {"skipped": "resume: part exists"}
+            else:
+                per_country["retrievers"]["R4"] = _timed(
+                    "R4", lambda: _run_reverse(vecs, s1, pool, cfg, split, country))
 
             metrics["countries"][country] = per_country
             del vecs, s1, pool, queries

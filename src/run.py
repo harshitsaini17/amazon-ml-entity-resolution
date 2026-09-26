@@ -2,7 +2,8 @@
 
     python -m src.run --stage 0|1|2|2m|2b|3 --split train|test --mode dev|full
     python -m src.run --verify 0|1|2|2b --mode dev|full
-    python -m src.run --report
+    python -m src.run --stage 2 --split test --mode full --resume --countries us
+    python -m src.run --evaluate [--layers L1,L4]     # per-layer evaluation + debug rows
 
 A failed gate exits non-zero so a shell chain stops rather than running the next stage
 on unverified data.
@@ -42,18 +43,35 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--verify", choices=sorted(VERIFY_MODULES), help="verify a stage's gates")
     p.add_argument("--split", choices=["train", "test"], default="train")
     p.add_argument("--mode", choices=["dev", "full"], default="dev")
-    p.add_argument("--report", action="store_true", help="assemble the Phase A report")
+    p.add_argument("--evaluate", action="store_true",
+                   help="evaluate every pipeline layer; writes reports/layers/")
+    p.add_argument("--layers", default=None,
+                   help="--evaluate only: comma-separated subset of L0,L1,L2,L2m,L3,L4,L5")
     p.add_argument("--config", default="configs/default.yaml")
+    p.add_argument("--set", dest="overrides", action="append", default=[],
+                   metavar="KEY=VALUE",
+                   help="override a config value, e.g. --set stage2.query_cap_per_country=25000")
+    # Stage 2 only: the search is the multi-hour stage, so it is the one worth resuming
+    # and the one worth splitting across machines by country.
+    p.add_argument("--resume", action="store_true",
+                   help="stage 2: skip countries whose search parts are complete")
+    p.add_argument("--countries", default=None,
+                   help="stage 2: comma-separated normalized countries to search (e.g. us,india)")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if not (args.stage or args.verify or args.report):
-        parser.error("one of --stage, --verify or --report is required")
+    if sum(map(bool, (args.stage, args.verify, args.evaluate))) != 1:
+        parser.error("exactly one of --stage, --verify or --evaluate is required")
+    if args.layers and not args.evaluate:
+        parser.error("--layers applies to --evaluate only")
 
-    cfg = load_config(args.config)
+    if (args.resume or args.countries) and args.stage != "2":
+        parser.error("--resume and --countries apply to --stage 2 only")
+
+    cfg = load_config(args.config, args.overrides)
     spec = machine_spec()
     print(
         f"machine: {spec['cores']} cores, {spec['ram_total_gb']} GB RAM "
@@ -61,14 +79,24 @@ def main(argv: list[str] | None = None) -> int:
         file=sys.stderr,
     )
 
-    if args.report:
-        importlib.import_module("src.report").assemble(cfg)
-        return 0
+    if args.evaluate:
+        from src.evaluate_layers import evaluate
+        layers = [x.strip() for x in args.layers.split(",") if x.strip()] if args.layers else None
+        try:
+            metrics = evaluate(cfg, layers)
+        except ValueError as exc:
+            parser.error(str(exc))
+        return 1 if metrics["n_fail"] else 0
 
     if args.stage:
         module = importlib.import_module(STAGE_MODULES[args.stage])
         with step(f"stage{args.stage} run split={args.split} mode={args.mode}"):
-            metrics = module.run(cfg, args.split, args.mode)
+            extra = {}
+            if args.stage == "2":
+                extra = {"resume": args.resume,
+                         "countries": ([c.strip() for c in args.countries.split(",") if c.strip()]
+                                       if args.countries else None)}
+            metrics = module.run(cfg, args.split, args.mode, **extra)
         write_json(metrics, f"reports/stage{args.stage}_run_{args.split}_{args.mode}.json")
         return 0
 

@@ -186,11 +186,16 @@ def verify(cfg, mode: str) -> tuple[dict, bool]:
     test_parts = sorted(test_dir.rglob("*.parquet")) if test_dir.exists() else []
     if test_parts:
         train_parts = sorted(candidates_dir(cfg, split).rglob("*.parquet"))
-        h_train = read_parquet_metadata(train_parts[0]).get("config_hash")
-        h_test = read_parquet_metadata(test_parts[0]).get("config_hash")
+        m_train = read_parquet_metadata(train_parts[0])
+        m_test = read_parquet_metadata(test_parts[0])
+        # search_hash ignores the query cap (coverage, not candidate generation). Files
+        # merged before it existed fall back to the full candidate hash.
+        key = ("search_hash" if "search_hash" in m_train and "search_hash" in m_test
+               else "config_hash")
+        h_train, h_test = m_train.get(key), m_test.get(key)
         rows.append({"gate": "G2.4 same config both splits",
                      "threshold": "train hash == test hash",
-                     "measured": f"train={h_train} test={h_test}",
+                     "measured": f"{key}: train={h_train} test={h_test}",
                      "status": "PASS" if h_train == h_test else "FAIL"})
     else:
         # WARN, not PASS: the gate is genuinely unresolved until test candidates exist,

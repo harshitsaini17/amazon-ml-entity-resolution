@@ -1,6 +1,7 @@
 """Config loading. Every tunable lives in YAML; code holds no magic numbers."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import types
 from pathlib import Path
@@ -19,7 +20,12 @@ CANDIDATE_KEYS = ("seed", "ingest", "split", "stage1", "stage2")
 # `dev` is deliberately excluded: dev mode subsamples, so a dev file and a full file can
 # share a candidate hash. Stage 2 records `mode` in the Parquet metadata alongside the
 # hash, and G2.4 checks both.
-RESERVED = ("hash", "candidate_hash", "full_hash", "raw", "get")
+RESERVED = ("hash", "candidate_hash", "full_hash", "search_hash", "raw", "get")
+
+# Keys that change WHICH entities are searched but never what a searched entity
+# retrieves. The query cap trades coverage for wall-clock: train is usually searched
+# capped and test uncapped, and G2.4 should still see "same candidate generation".
+QUERY_SELECTION_KEYS = (("stage2", "query_cap_per_country"),)
 
 
 class Config(types.SimpleNamespace):
@@ -68,6 +74,12 @@ class Config(types.SimpleNamespace):
         return self._candidate_hash
 
     @property
+    def search_hash(self) -> str:
+        """`candidate_hash` minus the query-selection keys; what G2.4 compares when the
+        candidate files carry it."""
+        return self._search_hash
+
+    @property
     def full_hash(self) -> str:
         """Whole-tree hash, recorded for provenance. Never used as a gate value."""
         return self._full_hash
@@ -109,11 +121,36 @@ def _digest(tree: Any) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()[:12]
 
 
-def load_config(path: str | Path = "configs/default.yaml") -> Config:
+def apply_overrides(tree: dict, overrides: list[str]) -> dict:
+    """Apply `dotted.key=value` overrides in place; values are parsed as YAML.
+
+    Only existing keys may be overridden: a typo such as `stage2.querry_cap=1` would
+    otherwise add a key nothing reads and the run would silently use the default.
+    """
+    for item in overrides:
+        key, sep, raw = item.partition("=")
+        if not sep or not key:
+            raise ValueError(f"override {item!r} must look like section.key=value")
+        *parents, leaf = key.split(".")
+        node = tree
+        for part in parents:
+            if not isinstance(node.get(part), dict):
+                raise ValueError(f"override {item!r}: {part!r} is not a config section")
+            node = node[part]
+        if leaf not in node:
+            raise ValueError(f"override {item!r}: unknown key {key!r}")
+        node[leaf] = yaml.safe_load(raw)
+    return tree
+
+
+def load_config(path: str | Path = "configs/default.yaml",
+                overrides: list[str] | None = None) -> Config:
     src = Path(path)
     tree = yaml.safe_load(src.read_text())
     if not isinstance(tree, dict):
         raise ValueError(f"{src} does not contain a YAML mapping (it parsed as {type(tree).__name__})")
+    if overrides:
+        apply_overrides(tree, overrides)
 
     _check_reserved(tree)
     missing = [k for k in CANDIDATE_KEYS if k not in tree]
@@ -123,4 +160,8 @@ def load_config(path: str | Path = "configs/default.yaml") -> Config:
     cfg = Config.wrap(tree)
     object.__setattr__(cfg, "_candidate_hash", _digest({k: tree[k] for k in CANDIDATE_KEYS}))
     object.__setattr__(cfg, "_full_hash", _digest(tree))
+    search_tree = copy.deepcopy({k: tree[k] for k in CANDIDATE_KEYS})
+    for section, key in QUERY_SELECTION_KEYS:
+        search_tree.get(section, {}).pop(key, None)
+    object.__setattr__(cfg, "_search_hash", _digest(search_tree))
     return cfg  # `_raw` is set by `Config.wrap`, for this node and every nested one.

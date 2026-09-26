@@ -105,3 +105,31 @@ def test_a_reserved_key_nested_in_a_section_is_rejected(tmp_path):
     path.write_text(yaml.safe_dump(base))
     with pytest.raises(ValueError, match=r"stage1\.raw"):
         load_config(path)
+
+
+def test_override_replaces_an_existing_value_and_changes_the_hash():
+    base = load_config(CFG)
+    cfg = load_config(CFG, ["stage2.query_cap_per_country=25000"])
+    assert cfg.stage2.query_cap_per_country == 25000
+    assert cfg.hash != base.hash
+
+
+def test_override_parses_values_as_yaml():
+    cfg = load_config(CFG, ["evaluate.n_debug_rows=7", "evaluate.cap_loss_warn=0.5"])
+    assert cfg.evaluate.n_debug_rows == 7 and cfg.evaluate.cap_loss_warn == 0.5
+
+
+@pytest.mark.parametrize("bad", ["stage2.querry_cap=1", "nosection.key=1", "no_equals_sign",
+                                 "seed.child=1"])
+def test_override_rejects_unknown_or_malformed_keys(bad):
+    with pytest.raises(ValueError):
+        load_config(CFG, [bad])
+
+
+def test_search_hash_ignores_the_query_cap_but_not_search_settings():
+    base = load_config(CFG)
+    capped = load_config(CFG, ["stage2.query_cap_per_country=25000"])
+    assert capped.search_hash == base.search_hash
+    assert capped.candidate_hash != base.candidate_hash
+    changed = load_config(CFG, ["stage2.k_total=50"])
+    assert changed.search_hash != base.search_hash

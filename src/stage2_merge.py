@@ -360,8 +360,8 @@ def run(cfg, split: str, mode: str) -> dict:
     for country in iter_countries(cfg, split):
         with step(f"stage2 merge {split} {mode} country={country}"):
             safe = quote(country, safe="") or "_empty"
-            part_meta = {"config_hash": cfg.hash, "stage": "2", "split": split,
-                         "mode": mode, "country": country}
+            part_meta = {"config_hash": cfg.hash, "search_hash": cfg.search_hash,
+                         "stage": "2", "split": split, "mode": mode, "country": country}
             if not any(part_path(cfg, split, rid, country).exists() for rid in _LONG_RANKS):
                 # No retriever wrote anything for this country, so it can have no
                 # candidates. Fitting its vectorizers first would cost minutes and GBs

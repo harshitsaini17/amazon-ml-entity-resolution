@@ -14,7 +14,7 @@ def _run(*args):
 def test_help_lists_every_flag():
     r = _run("--help")
     assert r.returncode == 0
-    for token in ("--stage", "--verify", "--split", "--mode", "--report"):
+    for token in ("--stage", "--verify", "--split", "--mode", "--evaluate", "--layers", "--set", "--resume", "--countries"):
         assert token in r.stdout
 
 
@@ -45,3 +45,21 @@ def test_stage_2b_is_a_valid_choice():
 @pytest.mark.parametrize("stage", ["0", "1", "2", "2b"])
 def test_every_stage_has_a_verify_choice(stage):
     assert build_parser().parse_args(["--verify", stage]).verify == stage
+
+
+def test_resume_and_countries_require_stage_2():
+    assert _run("--stage", "3", "--resume").returncode != 0
+    assert _run("--verify", "0", "--countries", "us").returncode != 0
+
+
+def test_layers_requires_evaluate():
+    assert _run("--stage", "0", "--layers", "L1").returncode != 0
+
+
+def test_evaluate_rejects_an_unknown_layer():
+    r = _run("--evaluate", "--layers", "L9")
+    assert r.returncode != 0 and "unknown layer" in r.stderr
+
+
+def test_two_actions_are_rejected():
+    assert _run("--stage", "0", "--evaluate").returncode != 0
