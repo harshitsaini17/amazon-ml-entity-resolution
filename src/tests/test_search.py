@@ -8,6 +8,7 @@ zero-vector queries from empty addresses, and k larger than the pool.
 """
 from __future__ import annotations
 
+import shutil
 import numpy as np
 import scipy.sparse as sp
 from sklearn.preprocessing import normalize
@@ -474,3 +475,30 @@ def test_r3_is_skipped_when_k_comb_is_zero_and_runs_when_it_is_not(cfg, tmp_path
     metrics = run(on, "train", "full")
     assert "skipped" not in metrics["countries"]["us"]["retrievers"]["R3"]
     assert part_path(on, "train", "R3", "us").exists()
+
+
+def test_retrievers_run_separately_equal_one_run_of_all(cfg):
+    """Splitting a country across machines by retriever must not change any part."""
+    rids = _forward_enabled(cfg) + ("R4",)
+    run(cfg, "test", "full")
+    whole = {(rid, c): _part(cfg, "test", rid, c) for rid in rids for c in ("us", "france")}
+    shutil.rmtree(search_dir(cfg, "test"))
+    for rid in rids:                        # one "machine" per retriever
+        run(cfg, "test", "full", retrievers=[rid])
+    for key, frame in whole.items():
+        assert _part(cfg, "test", *key).equals(frame), key
+
+
+def test_retrievers_subset_writes_only_those_parts(cfg):
+    run(cfg, "test", "full", retrievers=["R2"])
+    assert part_path(cfg, "test", "R2", "us").exists()
+    assert not part_path(cfg, "test", "R1", "us").exists()
+    assert not part_path(cfg, "test", "R4", "us").exists()
+    # --resume with the same subset treats the country as done.
+    m = run(cfg, "test", "full", resume=True, retrievers=["R2"])
+    assert set(m["skipped_countries"]) == {"us", "france"}
+
+
+def test_unknown_retriever_is_rejected(cfg):
+    with pytest.raises(ValueError, match="unknown"):
+        run(cfg, "test", "full", retrievers=["R9"])

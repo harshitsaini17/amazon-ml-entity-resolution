@@ -397,14 +397,24 @@ def country_is_done(cfg, split: str, country: str) -> bool:
 
 
 def run(cfg, split: str, mode: str, resume: bool = False,
-        countries: Sequence[str] | None = None) -> dict:
+        countries: Sequence[str] | None = None,
+        retrievers: Sequence[str] | None = None) -> dict:
     """Stage 2 search: R1-R4 per country, parts on disk, plus reverse_top.parquet.
 
     `resume` skips a country whose parts are already complete under this config, so a
     run killed after hours continues where it stopped. `countries` restricts the loop to
     the named (normalized) countries, which lets several machines each search a subset
-    and pool the parts afterwards.
+    and pool the parts afterwards. `retrievers` (e.g. ["R2"]) splits one country finer:
+    each retriever writes its own part, so machines can run different retrievers of the
+    same country and the merge reads whichever parts exist, exactly as if one machine
+    had run them all.
     """
+    known_rids = [rid for rid, _field, _attr in _FORWARD] + ["R4"]
+    if retrievers is not None:
+        unknown = sorted(set(retrievers) - set(known_rids))
+        if unknown:
+            raise ValueError(f"retrievers {unknown} unknown; known: {known_rids}")
+    wanted = set(retrievers) if retrievers is not None else set(known_rids)
     metrics: dict = {"split": split, "mode": mode, "config_hash": cfg.hash,
                      "countries": {}, "backend_by_country": {}, "skipped_countries": []}
     if mode == "dev":
@@ -425,7 +435,8 @@ def run(cfg, split: str, mode: str, resume: bool = False,
                              f"known: {all_countries}")
         all_countries = [c for c in all_countries if c in set(countries)]
     for country in all_countries:
-        if resume and country_is_done(cfg, split, country):
+        if resume and all(part_is_done(cfg, p) for p in _expected_parts(cfg, split, country)
+                          if p.parent.parent.name in wanted):
             print(f"[stage2] resume: {country!r} already searched, skipping", flush=True)
             metrics["skipped_countries"].append(country)
             continue
@@ -482,13 +493,18 @@ def run(cfg, split: str, mode: str, resume: bool = False,
                     # missing part as "this retriever contributed nothing".
                     per_country["retrievers"][rid] = {"skipped": "k<=0"}
                     continue
+                if rid not in wanted:
+                    per_country["retrievers"][rid] = {"skipped": "not in --retrievers"}
+                    continue
                 if resume and part_is_done(cfg, part_path(cfg, split, rid, country)):
                     per_country["retrievers"][rid] = {"skipped": "resume: part exists"}
                     continue
                 per_country["retrievers"][rid] = _timed(
                     rid, lambda rid=rid, field=field, k=k: _run_forward(
                         rid, field, k, vecs, queries, pool, cfg, split, country))
-            if resume and part_is_done(cfg, part_path(cfg, split, "R4", country)):
+            if "R4" not in wanted:
+                per_country["retrievers"]["R4"] = {"skipped": "not in --retrievers"}
+            elif resume and part_is_done(cfg, part_path(cfg, split, "R4", country)):
                 per_country["retrievers"]["R4"] = {"skipped": "resume: part exists"}
             else:
                 per_country["retrievers"]["R4"] = _timed(
@@ -501,8 +517,14 @@ def run(cfg, split: str, mode: str, resume: bool = False,
     # reverse_top.parquet is a frozen contract, so the per-country R4 parts are
     # concatenated into the single file the spec names. Streamed: the parts together
     # are ~100M rows.
-    rev = pl.scan_parquet(sorted(str(p) for p in
-                                 (search_dir(cfg, split) / "R4").glob("country=*/part.parquet")))
+    r4_parts = sorted(str(p) for p in
+                      (search_dir(cfg, split) / "R4").glob("country=*/part.parquet"))
+    if not r4_parts:
+        # A machine given only forward retrievers (--retrievers R1) has no R4 parts yet.
+        # The machine that pools the parts rebuilds this file on its next stage 2 run.
+        metrics["reverse_top"] = "skipped: no R4 parts"
+        return metrics
+    rev = pl.scan_parquet(r4_parts)
     sink_parquet(rev.select("cand_id", "s1_id", "cos_comb", "rank").sort("cand_id", "rank"),
                  Path(cfg.paths.artifacts) / split / "reverse_top.parquet",
                  metadata={"config_hash": cfg.hash, "stage": "2", "split": split,

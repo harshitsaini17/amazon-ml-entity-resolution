@@ -57,6 +57,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="stage 2: skip countries whose search parts are complete")
     p.add_argument("--countries", default=None,
                    help="stage 2: comma-separated normalized countries to search (e.g. us,india)")
+    p.add_argument("--retrievers", default=None,
+                   help="stage 2: comma-separated retrievers to run (e.g. R2 or R1,R4); "
+                        "splits one country across machines")
     return p
 
 
@@ -68,8 +71,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.layers and not args.evaluate:
         parser.error("--layers applies to --evaluate only")
 
-    if (args.resume or args.countries) and args.stage != "2":
-        parser.error("--resume and --countries apply to --stage 2 only")
+    if (args.resume or args.countries or args.retrievers) and args.stage != "2":
+        parser.error("--resume, --countries and --retrievers apply to --stage 2 only")
 
     cfg = load_config(args.config, args.overrides)
     spec = machine_spec()
@@ -95,7 +98,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.stage == "2":
                 extra = {"resume": args.resume,
                          "countries": ([c.strip() for c in args.countries.split(",") if c.strip()]
-                                       if args.countries else None)}
+                                       if args.countries else None),
+                         "retrievers": ([r.strip().upper() for r in args.retrievers.split(",")
+                                         if r.strip()] if args.retrievers else None)}
             metrics = module.run(cfg, args.split, args.mode, **extra)
         write_json(metrics, f"reports/stage{args.stage}_run_{args.split}_{args.mode}.json")
         return 0
