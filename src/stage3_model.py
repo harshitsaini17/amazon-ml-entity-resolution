@@ -511,8 +511,23 @@ def _pair_features(chunk: pl.DataFrame, lookup: pl.DataFrame,
                       *[pl.col(f).cast(pl.Float32).fill_null(-1.0) for f in FEATURES])
 
 
-def _matrix(frame: pl.DataFrame) -> np.ndarray:
-    return frame.select(FEATURES).to_numpy().astype(np.float32, copy=False)
+def model_features(cfg) -> tuple[str, ...]:
+    """FEATURES minus `stage3.drop_features`.
+
+    Some features depend on how densely a split was searched (rivals per candidate, R4
+    hits): a train search capped to a sample of S1 sees far fewer rivals than the
+    uncapped test search, so the model learns values test never produces. Dropping them
+    trades a little val score for a model that transfers.
+    """
+    drop = set(cfg.stage3.get("drop_features", None) or [])
+    unknown = drop - set(FEATURES)
+    if unknown:
+        raise ValueError(f"stage3.drop_features names unknown features: {sorted(unknown)}")
+    return tuple(f for f in FEATURES if f not in drop)
+
+
+def _matrix(frame: pl.DataFrame, features: tuple[str, ...] = FEATURES) -> np.ndarray:
+    return frame.select(features).to_numpy().astype(np.float32, copy=False)
 
 
 def _new_model(cfg, max_iter: int | None = None) -> HistGradientBoostingClassifier:
@@ -588,8 +603,10 @@ def _run_train(cfg, mode: str, metrics: dict) -> dict:
                         on=["s1_id", "cand_id"], how="left")
              .with_columns(pl.col("y").fill_null(0)))
     half = _half(feats["s1_id"], int(cfg.seed))
-    X, y = _matrix(feats), feats["y"].to_numpy()
+    used = model_features(cfg)
+    X, y = _matrix(feats, used), feats["y"].to_numpy()
     metrics.update({"countries": countries, "n_entities": len(all_s1),
+                    "n_features": len(used), "dropped_features": sorted(set(FEATURES) - set(used)),
                     "n_pairs": int(feats.height), "n_pos": int(y.sum()),
                     "n_truth_links": int(gt.height),
                     "candidate_recall": float(y.sum() / max(gt.height, 1))})
@@ -625,19 +642,20 @@ def _run_train(cfg, mode: str, metrics: dict) -> dict:
     metrics["macro_f05_recomputed"] = macro_f05(full_pred, full_truth)
     metrics["all_empty_baseline"] = len(singles) / max(len(b_ids), 1)
     metrics["best"] = best
-    imp = _importance(model, X[b_mask][:20000], y[b_mask][:20000], int(cfg.seed))
+    imp = _importance(model, X[b_mask][:20000], y[b_mask][:20000], int(cfg.seed), used)
     metrics["feature_importance_top"] = imp[:12]
 
     with step("stage3 refit on all"):
         final = _new_model(cfg, max_iter=n_iter).fit(X, y)
     model_path(cfg).parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump({"model": final, "features": FEATURES, "config_hash": cfg.hash}, model_path(cfg))
+    joblib.dump({"model": final, "features": used, "config_hash": cfg.hash}, model_path(cfg))
     write_json(best, best_path(cfg))
     _write_report(cfg, metrics, table)
     return metrics
 
 
-def _importance(model, X: np.ndarray, y: np.ndarray, seed: int) -> list[list]:
+def _importance(model, X: np.ndarray, y: np.ndarray, seed: int,
+                features: tuple[str, ...]) -> list[list]:
     """Permutation importance on a small held-out slice (AUC drop), for the report."""
     from sklearn.inspection import permutation_importance
     if len(np.unique(y)) < 2:
@@ -645,7 +663,7 @@ def _importance(model, X: np.ndarray, y: np.ndarray, seed: int) -> list[list]:
     r = permutation_importance(model, X, y, scoring="roc_auc", n_repeats=2,
                                random_state=seed, n_jobs=1)
     order = np.argsort(-r.importances_mean)
-    return [[FEATURES[i], round(float(r.importances_mean[i]), 4)] for i in order]
+    return [[features[i], round(float(r.importances_mean[i]), 4)] for i in order]
 
 
 def _write_report(cfg, metrics: dict, table: pl.DataFrame) -> None:
@@ -655,7 +673,7 @@ def _write_report(cfg, metrics: dict, table: pl.DataFrame) -> None:
              f"{metrics['n_entities']:,} entities, {metrics['n_pairs']:,} candidate pairs, "
              f"candidate recall {metrics['candidate_recall']:.4f}.",
              f"Model: HistGradientBoosting, {metrics['n_iter']} iterations, "
-             f"{len(FEATURES)} features. Fit on half A, decision tuned and scored on half B.",
+             f"{metrics['n_features']} features. Fit on half A, decision tuned and scored on half B.",
              "", f"All-empty baseline (half B): {metrics['all_empty_baseline']:.4f}", "",
              "| rule | t1 | t2 | alpha | macro F0.5 |", "| --- | --- | --- | --- | --- |"]
     for row in (table.sort("macro_f05", descending=True)
@@ -680,8 +698,9 @@ def _run_test(cfg, metrics: dict) -> dict:
         raise FileNotFoundError("run --stage 3 --split train first: test applies the "
                                 "model and rule fitted on train labels")
     bundle = joblib.load(model_path(cfg))
-    if tuple(bundle["features"]) != FEATURES:
-        raise ValueError("saved model was trained on a different feature list; retrain")
+    used = tuple(bundle["features"])
+    if not set(used) <= set(FEATURES):
+        raise ValueError("saved model uses features this code does not build; retrain")
     model, best = bundle["model"], json.loads(best_path(cfg).read_text())
     metrics["best"] = best
     idf = corpus_idf(cfg, "test")
@@ -699,7 +718,7 @@ def _run_test(cfg, metrics: dict) -> dict:
                     continue
                 f = build_features(cands, text, idf, pool)
                 scored = f.select("s1_id", "cand_id").with_columns(
-                    pl.Series("score", model.predict_proba(_matrix(f))[:, 1].astype(np.float64)))
+                    pl.Series("score", model.predict_proba(_matrix(f, used))[:, 1].astype(np.float64)))
                 del f
                 # Parts hold complete s1 blocks, so per-entity rules see every candidate.
                 pred.update(_apply_best(scored, best))

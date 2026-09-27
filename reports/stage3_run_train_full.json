@@ -1,66 +1,69 @@
 {
   "all_empty_baseline": 0.05427473583093179,
   "best": {
-    "alpha": 0.5,
-    "macro_f05": 0.9495541463866775,
+    "alpha": 0.7,
+    "macro_f05": 0.9490040594797804,
     "rule": "D3",
     "score": "GBM",
-    "t1": 0.725,
-    "t2": 0.675
+    "t1": 0.7,
+    "t2": 0.1
   },
   "breakdown": {
-    "macro_f05": 0.9495541463866718,
-    "macro_f05_non_singletons": 0.9494523782514216,
-    "macro_f05_singletons": 0.9513274336283186,
+    "macro_f05": 0.949004059479775,
+    "macro_f05_non_singletons": 0.9487860767751263,
+    "macro_f05_singletons": 0.9528023598820059,
     "n_entities": 12492,
     "n_non_singletons": 11814,
     "n_pred_entities_not_in_truth": 0,
     "n_singletons": 678,
-    "non_singleton_empty_pred_share": 0.012950736414423566,
-    "pair_precision": 0.9871667557864181,
-    "pair_recall": 0.892513467470878,
-    "singleton_non_empty_pred_share": 0.048672566371681415
+    "non_singleton_empty_pred_share": 0.013204672422549517,
+    "pair_precision": 0.9878653178009401,
+    "pair_recall": 0.8902113356968553,
+    "singleton_non_empty_pred_share": 0.0471976401179941
   },
   "candidate_recall": 0.9199353945546839,
   "config_hash": "80a32fe74199",
   "countries": [
     "india"
   ],
+  "dropped_features": [
+    "cos_gap_owner",
+    "hit_r4",
+    "n_cand",
+    "n_rivals",
+    "rev_rank"
+  ],
   "feature_importance_top": [
     [
       "a_unm_n_b",
-      0.0007
+      0.0008
     ],
     [
       "sk_ratio",
-      0.0006
+      0.0005
     ],
     [
-      "unm_idf_b",
-      0.0003
+      "a_idf_jacc",
+      0.0005
     ],
     [
       "name_partial",
       0.0003
     ],
     [
-      "a_idf_jacc",
-      0.0002
-    ],
-    [
-      "len_b",
-      0.0002
+      "unm_idf_b",
+      0.0003
     ],
     [
       "freq_b",
-      0.0002
+      0.0003
+    ],
+    [
+      "len_b",
+      0.0003
     ],
     [
       "cos_name",
-      0.0001
-    ],
-    [
-      "cos_gap_owner",
       0.0001
     ],
     [
@@ -68,18 +71,23 @@
       0.0001
     ],
     [
-      "a_unm_idf_b",
+      "sk_partial",
       0.0001
     ],
     [
-      "sk_partial",
+      "freq_a",
+      0.0001
+    ],
+    [
+      "rank_r2",
       0.0001
     ]
   ],
-  "macro_f05_recomputed": 0.9495541463866718,
+  "macro_f05_recomputed": 0.949004059479775,
   "mode": "full",
   "n_entities": 25000,
-  "n_iter": 293,
+  "n_features": 50,
+  "n_iter": 274,
   "n_pairs": 2417855,
   "n_pos": 79740,
   "n_truth_links": 86680,

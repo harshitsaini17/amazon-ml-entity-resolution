@@ -180,6 +180,8 @@ stage3:
   # Probabilities spread over (0, 1), unlike cosines, so the grid starts lower.
   grid: {t_min: 0.10, t_max: 0.90, t_step: 0.025}
   alpha_values: [0.50, 0.70, 0.85]
+  # Features left out of the model (see model_features in src/stage3_model.py).
+  drop_features: []
   model:
     learning_rate: 0.1
     max_iter: 1500         # upper bound; early stopping on a 10% slice of half A

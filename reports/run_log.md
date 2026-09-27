@@ -135,3 +135,14 @@
 | 2026-09-27 05:42:01 | 6736d44 | evaluate L4 | 1.4s | 1.46 GB | 1.74 GB | 1.84 GB |
 | 2026-09-27 05:54:59 | 6736d44 | stage3 score+decide split=test | 609.4s | 3.92 GB | 11.18 GB | 11.25 GB |
 | 2026-09-27 05:55:01 | 6736d44 | stage3 run split=test mode=full | 767.4s | 2.31 GB | 11.18 GB | 11.25 GB |
+| 2026-09-27 11:58:00 | 3866052 | stage2 run split=test mode=full | 0.0s | 0.15 GB | 0.15 GB | 0.15 GB |
+| 2026-09-27 16:28:43 | 32641ae | stage3 features split=train | 66.2s | 2.40 GB | 2.99 GB | 4.76 GB |
+| 2026-09-27 16:29:13 | 32641ae | stage3 fit half A | 28.5s | 1.91 GB | 3.24 GB | 4.76 GB |
+| 2026-09-27 16:29:59 | 32641ae | stage3 tune half B | 38.7s | 1.97 GB | 2.12 GB | 4.76 GB |
+| 2026-09-27 16:31:03 | 32641ae | stage3 refit on all | 58.4s | 2.06 GB | 3.87 GB | 4.76 GB |
+| 2026-09-27 16:31:03 | 32641ae | stage3 run split=train mode=full | 305.6s | 1.84 GB | 4.71 GB | 4.76 GB |
+| 2026-09-27 17:48:13 | 24b1f01 | stage3 features split=train | 67.0s | 2.33 GB | 2.94 GB | 4.62 GB |
+| 2026-09-27 17:48:43 | 24b1f01 | stage3 fit half A | 27.8s | 1.89 GB | 2.98 GB | 4.62 GB |
+| 2026-09-27 17:49:28 | 24b1f01 | stage3 tune half B | 39.2s | 1.95 GB | 2.10 GB | 4.62 GB |
+| 2026-09-27 17:50:27 | 24b1f01 | stage3 refit on all | 53.7s | 1.94 GB | 3.67 GB | 4.62 GB |
+| 2026-09-27 17:50:27 | 24b1f01 | stage3 run split=train mode=full | 300.2s | 1.82 GB | 4.54 GB | 4.62 GB |
