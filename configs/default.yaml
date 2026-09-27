@@ -163,7 +163,7 @@ stage2:
 # merge picks up R5 parts when they exist; Stage 3 test refuses a model that uses
 # rank_r5 when the test candidates carry no R5 hits. k: 0 disables it.
 stage2_skel:
-  k: 20
+  k: 0          # measured: +0.005 candidate recall, no val F0.5 gain (0.9613 vs 0.9616)
   min_df: 2
   max_df: 0.05
   keep_top: 20

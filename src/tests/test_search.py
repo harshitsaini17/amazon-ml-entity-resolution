@@ -567,7 +567,7 @@ def test_blocked_topk_with_k_larger_than_a_block(monkeypatch):
 def test_r5_finds_a_script_mismatched_name(cfg):
     """R5 retrieves on the name skeleton, so a Devanagari S2 name reaches its Latin S1."""
     # The shipped max_df (0.05) prunes every word of a 14-record fixture.
-    cfg = load_config("cfg.yaml", ["stage2_skel.max_df=1.0"])
+    cfg = load_config("cfg.yaml", ["stage2_skel.max_df=1.0", "stage2_skel.k=20"])
     adir = Path(cfg.paths.artifacts) / "train"
     norm = pl.read_parquet(adir / "norm.parquet")
     extra = pl.DataFrame([("S2-9", 2, "us", "\u0936\u0930\u094d\u092e\u093e \u091f\u094d\u0930\u0947\u0921\u0930\u094d\u0938",
