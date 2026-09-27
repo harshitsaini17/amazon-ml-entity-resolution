@@ -57,6 +57,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="stage 2: skip countries whose search parts are complete")
     p.add_argument("--countries", default=None,
                    help="stage 2: comma-separated normalized countries to search (e.g. us,india)")
+    p.add_argument("--shard", default=None, metavar="I/N",
+                   help="stage 2: run only slice I of N (0-based) of the S1 queries, for "
+                        "forward retrievers; join slices with --combine-shards")
+    p.add_argument("--combine-shards", action="store_true",
+                   help="stage 2: join complete shard sets into part.parquet, then exit")
     p.add_argument("--retrievers", default=None,
                    help="stage 2: comma-separated retrievers to run (e.g. R2 or R1,R4); "
                         "splits one country across machines")
@@ -71,8 +76,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.layers and not args.evaluate:
         parser.error("--layers applies to --evaluate only")
 
-    if (args.resume or args.countries or args.retrievers) and args.stage != "2":
-        parser.error("--resume, --countries and --retrievers apply to --stage 2 only")
+    if ((args.resume or args.countries or args.retrievers or args.shard
+         or args.combine_shards) and args.stage != "2"):
+        parser.error("--resume, --countries, --retrievers, --shard and --combine-shards "
+                     "apply to --stage 2 only")
+    shard = None
+    if args.shard:
+        try:
+            i, n = (int(x) for x in args.shard.split("/"))
+        except ValueError:
+            parser.error("--shard takes I/N, e.g. --shard 0/3")
+        shard = (i, n)
 
     cfg = load_config(args.config, args.overrides)
     spec = machine_spec()
@@ -91,6 +105,12 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(str(exc))
         return 1 if metrics["n_fail"] else 0
 
+    if args.combine_shards:
+        from src.stage2_search import combine_shards
+        for key, status in combine_shards(cfg, args.split).items():
+            print(f"[stage2] {key}: {status}", flush=True)
+        return 0
+
     if args.stage:
         module = importlib.import_module(STAGE_MODULES[args.stage])
         with step(f"stage{args.stage} run split={args.split} mode={args.mode}"):
@@ -100,7 +120,8 @@ def main(argv: list[str] | None = None) -> int:
                          "countries": ([c.strip() for c in args.countries.split(",") if c.strip()]
                                        if args.countries else None),
                          "retrievers": ([r.strip().upper() for r in args.retrievers.split(",")
-                                         if r.strip()] if args.retrievers else None)}
+                                         if r.strip()] if args.retrievers else None),
+                         "shard": shard}
             metrics = module.run(cfg, args.split, args.mode, **extra)
         write_json(metrics, f"reports/stage{args.stage}_run_{args.split}_{args.mode}.json")
         return 0

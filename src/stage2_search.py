@@ -171,6 +171,48 @@ def part_path(cfg, split: str, rid: str, country: str) -> Path:
     return search_dir(cfg, split) / rid / f"country={safe}" / "part.parquet"
 
 
+def shard_path(cfg, split: str, rid: str, country: str, shard: int, n_shards: int) -> Path:
+    """Where shard `shard` of `n_shards` of one forward part is written.
+
+    Beside the part rather than as it, so nothing downstream can mistake a partial
+    result for a finished one: the merge and --resume only ever read part.parquet,
+    which exists only once combine_shards has seen every shard.
+    """
+    return (part_path(cfg, split, rid, country).parent
+            / f"shard_{shard:02d}_of_{n_shards:02d}.parquet")
+
+
+def combine_shards(cfg, split: str) -> dict:
+    """Concatenate every complete set of forward shards into its part.parquet.
+
+    A set is complete when all n shards exist under this config; an incomplete set is
+    reported and left alone. Queries are disjoint across shards, so concatenating and
+    sorting by (s1_id, rank) is exactly the part one unsharded run writes.
+    """
+    from src.io_utils import read_parquet_metadata
+    out: dict = {}
+    for d in sorted(p for p in search_dir(cfg, split).glob("*/country=*") if p.is_dir()):
+        shards = sorted(d.glob("shard_*_of_*.parquet"))
+        if not shards:
+            continue
+        key = f"{d.parent.name}/{d.name}"
+        n = int(shards[0].stem.rsplit("_", 1)[1])
+        have = {int(x.stem.split("_")[1]) for x in shards if x.stem.endswith(f"_of_{n:02d}")}
+        bad = [x.name for x in shards
+               if read_parquet_metadata(x).get("config_hash") != cfg.hash]
+        if bad:
+            raise ValueError(f"{key}: shards {bad} were written under another config")
+        if have != set(range(n)):
+            out[key] = f"incomplete: have {sorted(have)} of {n}"
+            continue
+        meta = read_parquet_metadata(shards[0])
+        meta.pop("shard", None)
+        frame = pl.concat([pl.read_parquet(x) for x in shards]).sort("s1_id", "rank")
+        write_parquet(frame, d / "part.parquet", metadata=meta)
+        out[key] = f"combined {n} shards, {frame.height:,} hits"
+    return out
+
+
 def country_frame(cfg, split: str, country: str) -> pl.DataFrame:
     """Every record of one country, S1 and pool together.
 
@@ -277,7 +319,8 @@ def _matrix(vecs, field: str, names: list[str], addrs: list[str],
 
 
 def _run_forward(rid: str, field: str, k: int, vecs, queries: pl.DataFrame,
-                 pool: pl.DataFrame, cfg, split: str, country: str) -> dict:
+                 pool: pl.DataFrame, cfg, split: str, country: str,
+                 out_path: Path | None = None) -> dict:
     """S1 -> S2/S3. Queries are chunked; each chunk's hits are flushed immediately."""
     q = queries
     if field == "addr":
@@ -320,7 +363,7 @@ def _run_forward(rid: str, field: str, k: int, vecs, queries: pl.DataFrame,
     gc.collect()
     schema = {"s1_id": pl.String, "cand_id": pl.String, "cos": pl.Float32, "rank": pl.Int32}
     out = (pl.concat(parts) if parts else pl.DataFrame(schema=schema)).sort("s1_id", "rank")
-    write_parquet(out, part_path(cfg, split, rid, country),
+    write_parquet(out, out_path or part_path(cfg, split, rid, country),
                   metadata={"config_hash": cfg.hash, "retriever": rid, "country": country})
     return {"queries": q.height, "hits": n_hits, "k": k}
 
@@ -398,7 +441,8 @@ def country_is_done(cfg, split: str, country: str) -> bool:
 
 def run(cfg, split: str, mode: str, resume: bool = False,
         countries: Sequence[str] | None = None,
-        retrievers: Sequence[str] | None = None) -> dict:
+        retrievers: Sequence[str] | None = None,
+        shard: tuple[int, int] | None = None) -> dict:
     """Stage 2 search: R1-R4 per country, parts on disk, plus reverse_top.parquet.
 
     `resume` skips a country whose parts are already complete under this config, so a
@@ -415,6 +459,16 @@ def run(cfg, split: str, mode: str, resume: bool = False,
         if unknown:
             raise ValueError(f"retrievers {unknown} unknown; known: {known_rids}")
     wanted = set(retrievers) if retrievers is not None else set(known_rids)
+    # `shard` = (i, n): run only the i-th of n disjoint slices of the S1 queries, for
+    # forward retrievers only. R4 queries the pool, not S1, so it cannot be sliced this
+    # way and must be run unsharded (--retrievers R4). combine_shards joins the slices.
+    if shard is not None:
+        i, n = shard
+        if not 0 <= i < n:
+            raise ValueError(f"shard {i} of {n}: need 0 <= shard < n")
+        if "R4" in wanted:
+            raise ValueError("--shard applies to forward retrievers; pass --retrievers "
+                             "R1 or R2 (run R4 unsharded on one machine)")
     metrics: dict = {"split": split, "mode": mode, "config_hash": cfg.hash,
                      "countries": {}, "backend_by_country": {}, "skipped_countries": []}
     if mode == "dev":
@@ -435,7 +489,11 @@ def run(cfg, split: str, mode: str, resume: bool = False,
                              f"known: {all_countries}")
         all_countries = [c for c in all_countries if c in set(countries)]
     for country in all_countries:
-        if resume and all(part_is_done(cfg, p) for p in _expected_parts(cfg, split, country)
+        def _target(p: Path) -> Path:
+            return (p if shard is None else
+                    shard_path(cfg, split, p.parent.parent.name, country, *shard))
+        if resume and all(part_is_done(cfg, _target(p))
+                          for p in _expected_parts(cfg, split, country)
                           if p.parent.parent.name in wanted):
             print(f"[stage2] resume: {country!r} already searched, skipping", flush=True)
             metrics["skipped_countries"].append(country)
@@ -449,6 +507,12 @@ def run(cfg, split: str, mode: str, resume: bool = False,
             queries = s1.filter(pl.col("entity_id").is_in(query_set.implode()))
             n_before_cap = queries.height
             queries = _cap_queries(queries, cfg)
+            if shard is not None:
+                # Contiguous slices of the entity_id-sorted queries: deterministic, and
+                # identical on every machine because norm.parquet is.
+                i, n = shard
+                size = -(-queries.height // n)
+                queries = queries.slice(i * size, size)
 
             # Fit on S1 and pool of this country together: both sides of a comparison
             # have to live in one vector space.
@@ -496,12 +560,14 @@ def run(cfg, split: str, mode: str, resume: bool = False,
                 if rid not in wanted:
                     per_country["retrievers"][rid] = {"skipped": "not in --retrievers"}
                     continue
-                if resume and part_is_done(cfg, part_path(cfg, split, rid, country)):
+                target = (part_path(cfg, split, rid, country) if shard is None
+                          else shard_path(cfg, split, rid, country, *shard))
+                if resume and part_is_done(cfg, target):
                     per_country["retrievers"][rid] = {"skipped": "resume: part exists"}
                     continue
                 per_country["retrievers"][rid] = _timed(
-                    rid, lambda rid=rid, field=field, k=k: _run_forward(
-                        rid, field, k, vecs, queries, pool, cfg, split, country))
+                    rid, lambda rid=rid, field=field, k=k, target=target: _run_forward(
+                        rid, field, k, vecs, queries, pool, cfg, split, country, target))
             if "R4" not in wanted:
                 per_country["retrievers"]["R4"] = {"skipped": "not in --retrievers"}
             elif resume and part_is_done(cfg, part_path(cfg, split, "R4", country)):

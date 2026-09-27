@@ -502,3 +502,31 @@ def test_retrievers_subset_writes_only_those_parts(cfg):
 def test_unknown_retriever_is_rejected(cfg):
     with pytest.raises(ValueError, match="unknown"):
         run(cfg, "test", "full", retrievers=["R9"])
+
+
+def test_query_shards_combined_equal_one_unsharded_run(cfg):
+    """Splitting R1/R2 queries across machines, then combining, reproduces the part."""
+    from src.stage2_search import combine_shards
+    fwd = list(_forward_enabled(cfg))
+    run(cfg, "test", "full", retrievers=fwd)
+    whole = {(rid, c): _part(cfg, "test", rid, c) for rid in fwd for c in ("us", "france")}
+    shutil.rmtree(search_dir(cfg, "test"))
+    for i in range(3):                      # three "machines"
+        run(cfg, "test", "full", retrievers=fwd, shard=(i, 3))
+    assert not part_path(cfg, "test", fwd[0], "us").exists()   # nothing final yet
+    combine_shards(cfg, "test")
+    for key, frame in whole.items():
+        assert _part(cfg, "test", *key).equals(frame), key
+
+
+def test_incomplete_shard_set_is_not_combined(cfg):
+    from src.stage2_search import combine_shards
+    run(cfg, "test", "full", retrievers=["R1"], shard=(0, 2))
+    status = combine_shards(cfg, "test")
+    assert all(v.startswith("incomplete") for v in status.values()), status
+    assert not part_path(cfg, "test", "R1", "us").exists()
+
+
+def test_shard_refuses_reverse_retriever(cfg):
+    with pytest.raises(ValueError, match="forward"):
+        run(cfg, "test", "full", shard=(0, 2))
