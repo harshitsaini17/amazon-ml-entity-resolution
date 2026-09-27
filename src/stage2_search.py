@@ -84,16 +84,73 @@ def topk_t(queries: sp.csr_matrix, pool_t: sp.csr_matrix, k: int,
     if _gpu_enabled():
         from src.gpu_topk import topk_t_gpu
         return topk_t_gpu(queries, pool_t, min(k, n_pool))
-    sim = sp_matmul_topn(queries, pool_t, top_n=min(k, n_pool),
-                         sort=True, n_threads=threads).tocoo()
+    k = min(k, n_pool)
+    if n_pool > POOL_BLOCK_COLS:
+        return _topk_blocked(queries, pool_t, k)
+    sim = sp_matmul_topn(queries, pool_t, top_n=k, sort=True, n_threads=threads).tocoo()
     if sim.nnz == 0:
         return _EMPTY_I, _EMPTY_I, _EMPTY_F
-    row = sim.row.astype(np.int64, copy=False)
-    col = sim.col.astype(np.int64, copy=False)
-    data = sim.data.astype(np.float32, copy=False)
-    # lexsort applies keys last-first: row asc, then cosine desc, then col asc.
+    return _ordered(sim.row.astype(np.int64, copy=False), sim.col.astype(np.int64, copy=False),
+                    sim.data.astype(np.float32, copy=False))
+
+
+def _ordered(row: np.ndarray, col: np.ndarray,
+             data: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Order hits by query asc, cosine desc, pool index asc (lexsort keys go last-first)."""
     order = np.lexsort((col, -data, row))
     return row[order], col[order], data[order]
+
+
+def _keep_top(row: np.ndarray, col: np.ndarray, data: np.ndarray,
+              k: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Order hits as `_ordered` does, then keep the first k per query."""
+    row, col, data = _ordered(row, col, data)
+    keep = hit_ranks(row) <= k
+    return row[keep], col[keep], data[keep]
+
+
+# The pool is searched in column blocks of this many records. A forward query's
+# accumulator spans every pool column, so at 4.7M (india) it misses L3 on nearly every
+# touch; at 250k it stays resident and extra threads stop fighting over it. Measured on
+# test/india R2, 2,000 queries, k=50: unblocked 1 thread 41.48 ms/query; blocked 250k
+# at 6 threads 2.64 ms/query (16x), 100k at 8 threads 2.76, 1M at 4 threads 13.49.
+# Top-k scores were identical in every setting; only which record wins an exact tie at
+# the k-th cosine can differ, and that choice was already the kernel's (see topk_t).
+#
+# Module constants rather than config: they change how the arithmetic is scheduled,
+# not what is retrieved, so they must not change the config hash (same reasoning as
+# BER_GPU). BER_BLOCK_THREADS overrides the thread count on machines with fewer cores.
+POOL_BLOCK_COLS = 250_000
+BLOCK_THREADS = 6
+
+
+def _block_threads() -> int:
+    import os
+    return max(1, int(os.environ.get("BER_BLOCK_THREADS", BLOCK_THREADS)))
+
+
+def _topk_blocked(queries: sp.csr_matrix, pool_t: sp.csr_matrix,
+                  k: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Exact top-k over a pool too wide for cache: top-k per block, merged as we go.
+
+    The global top-k of a query is contained in the union of its per-block top-k, so
+    merging block results and truncating to k is exact up to ties at the cutoff.
+    Merging after every block keeps at most 2k hits per query resident.
+    """
+    threads = _block_threads()
+    n_pool = pool_t.shape[1]
+    acc = (_EMPTY_I, _EMPTY_I, _EMPTY_F)
+    for start in range(0, n_pool, POOL_BLOCK_COLS):
+        block = pool_t[:, start:start + POOL_BLOCK_COLS]
+        sim = sp_matmul_topn(queries, block, top_n=min(k, block.shape[1]),
+                             sort=False, n_threads=threads).tocoo()
+        del block
+        if sim.nnz == 0:
+            continue
+        acc = _keep_top(np.concatenate([acc[0], sim.row.astype(np.int64)]),
+                        np.concatenate([acc[1], sim.col.astype(np.int64) + start]),
+                        np.concatenate([acc[2], sim.data.astype(np.float32)]), k)
+    return acc
 
 
 def topk(queries: sp.csr_matrix, pool: sp.csr_matrix, k: int,

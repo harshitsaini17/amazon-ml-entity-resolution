@@ -530,3 +530,33 @@ def test_incomplete_shard_set_is_not_combined(cfg):
 def test_shard_refuses_reverse_retriever(cfg):
     with pytest.raises(ValueError, match="forward"):
         run(cfg, "test", "full", shard=(0, 2))
+
+
+def test_blocked_topk_matches_unblocked_kernel(monkeypatch):
+    """Searching the pool in column blocks must return the same top-k cosines per query."""
+    from src import stage2_search as s2
+    rng = np.random.default_rng(0)
+    pool = sp.random(500, 40, density=0.15, format="csr", dtype=np.float32, random_state=rng)
+    queries = sp.random(30, 40, density=0.2, format="csr", dtype=np.float32, random_state=rng)
+    pool.data[:] = rng.random(pool.nnz, dtype=np.float32)   # continuous values: no ties
+    pool_t = s2.pool_matrix_t(pool)
+    want = s2.topk_t(queries, pool_t, 7, 1)
+    monkeypatch.setattr(s2, "POOL_BLOCK_COLS", 64)           # 8 blocks, last one partial
+    got = s2.topk_t(queries, pool_t, 7, 1)
+    for w, g in zip(want, got):
+        np.testing.assert_allclose(g, w, rtol=1e-6)
+
+
+def test_blocked_topk_with_k_larger_than_a_block(monkeypatch):
+    """k may exceed a block's width; each block then returns everything it has."""
+    from src import stage2_search as s2
+    rng = np.random.default_rng(1)
+    pool = sp.random(50, 20, density=0.3, format="csr", dtype=np.float32, random_state=rng)
+    pool.data[:] = rng.random(pool.nnz, dtype=np.float32)
+    queries = sp.random(5, 20, density=0.4, format="csr", dtype=np.float32, random_state=rng)
+    pool_t = s2.pool_matrix_t(pool)
+    want = s2.topk_t(queries, pool_t, 30, 1)
+    monkeypatch.setattr(s2, "POOL_BLOCK_COLS", 8)
+    got = s2.topk_t(queries, pool_t, 30, 1)
+    for w, g in zip(want, got):
+        np.testing.assert_allclose(g, w, rtol=1e-6)
