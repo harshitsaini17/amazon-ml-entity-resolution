@@ -107,3 +107,43 @@ def test_streamed_corpus_idf_equals_in_memory_idf(tmp_path, monkeypatch):
     streamed = m.corpus_idf(cfg, "train")
     assert streamed["name"] == m.token_idf(text, "name_toks")
     assert streamed["addr"] == m.token_idf(text, "addr_toks")
+
+
+def test_redecide_applies_rule_to_saved_scores(tmp_path, monkeypatch):
+    """A stricter t1 on saved scores drops the weak link and keeps a row per S1."""
+    import polars as pl
+    from src import redecide as rd
+    from src.io_utils import write_parquet
+
+    class Cfg:
+        hash = "abc"
+    scores = tmp_path / "scores.parquet"
+    write_parquet(pl.DataFrame({"s1_id": ["S1-1", "S1-1", "S1-2"],
+                                "cand_id": ["S2-1", "S3-9", "S2-5"],
+                                "score": [0.95, 0.60, 0.70]}),
+                  scores, metadata={"config_hash": "abc"})
+    monkeypatch.setattr(rd, "test_scores_path", lambda cfg: scores)
+    monkeypatch.setattr(rd, "_all_s1", lambda cfg, split: ["S1-1", "S1-2", "S1-3"])
+    out = tmp_path / "m.tsv"
+    rule = {"rule": "D3", "t1": 0.9, "t2": 0.5, "alpha": 0.0}
+    summary = rd.redecide(Cfg(), rule, out)
+    rows = out.read_text().splitlines()
+    assert rows[0] == "source1_entity_id\tmatched_entity_ids"
+    assert rows[1:] == ["S1-1\tS2-1,S3-9", "S1-2\t", "S1-3\t"]
+    assert summary["non_empty"] == 1 and summary["links"] == 2
+
+
+def test_redecide_refuses_scores_from_another_config(tmp_path, monkeypatch):
+    import polars as pl
+    import pytest
+    from src import redecide as rd
+    from src.io_utils import write_parquet
+
+    class Cfg:
+        hash = "new"
+    scores = tmp_path / "scores.parquet"
+    write_parquet(pl.DataFrame({"s1_id": ["S1-1"], "cand_id": ["S2-1"], "score": [0.9]}),
+                  scores, metadata={"config_hash": "old"})
+    monkeypatch.setattr(rd, "test_scores_path", lambda cfg: scores)
+    with pytest.raises(ValueError, match="config"):
+        rd.redecide(Cfg(), {"rule": "D1", "t1": 0.5}, tmp_path / "m.tsv")

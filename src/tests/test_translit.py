@@ -34,3 +34,14 @@ def test_skeleton_absorbs_vowel_and_aspiration_noise():
     assert skeleton("Techn0logies") != ""          # digits survive as characters
     assert skeleton("bhandari") == skeleton("pandari")
     assert skeleton("infra") == "infr"
+
+
+def test_word_cached_skeleton_equals_whole_string_skeleton():
+    """skeleton() joins per-word results; it must equal the whole-string computation."""
+    from src.translit import _skeleton_text, skeleton
+    samples = ["aditya international pvt ltd", "आदित्य इंटरनेशनल प्राइवेट लिमिटेड",
+               "ગુડ ઇન્ફ્રાસ્ટ્રક્ચર", "no 118 police station rd", "c-e phone", "  a  b ",
+               "", None, "shree  energy\tpvt", "x-ray & sons", "ಭಾರತ್ ವೆಂಚರ್ಸ್ 12",
+               "cecil cyril", "bb-12/a", "ÉCOLE rue d'iéna"]
+    for s in samples:
+        assert skeleton(s) == _skeleton_text(s), s

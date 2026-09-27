@@ -75,6 +75,10 @@ def val_scores_path(cfg) -> Path:
     return Path(cfg.paths.artifacts) / "train" / "stage3_val_scores.parquet"
 
 
+def test_scores_path(cfg) -> Path:
+    return Path(cfg.paths.artifacts) / "test" / "stage3_test_scores.parquet"
+
+
 def best_path(cfg) -> Path:
     return Path(cfg.paths.reports) / "stage3_best.json"
 
@@ -235,13 +239,18 @@ def _fuzz(left: pl.Series, right: pl.Series, scorer) -> np.ndarray:
 
 
 def _jaccard(a: pl.Series, b: pl.Series) -> np.ndarray:
-    """Set Jaccard of two list[str] columns; 0 when either side is empty."""
-    out = np.zeros(a.len(), dtype=np.float32)
-    for i, (x, y) in enumerate(zip(a.to_list(), b.to_list())):
-        if x and y:
-            sx, sy = set(x), set(y)
-            out[i] = len(sx & sy) / len(sx | sy)
-    return out
+    """Set Jaccard of two list[str] columns; 0 when either side is empty.
+
+    Polars set ops rather than a Python loop: ~5x faster, identical values.
+    """
+    df = pl.DataFrame({"a": a, "b": b})
+    ratio = df.select(
+        pl.when((pl.col("a").list.len().fill_null(0) > 0)
+                & (pl.col("b").list.len().fill_null(0) > 0))
+        .then(pl.col("a").list.set_intersection("b").list.len().cast(pl.Float32)
+              / pl.col("a").list.set_union("b").list.len().cast(pl.Float32))
+        .otherwise(0.0)).to_series()
+    return ratio.fill_null(0.0).to_numpy().astype(np.float32)
 
 
 def _num_agreement(a: list, b: list) -> tuple[np.ndarray, ...]:
@@ -267,9 +276,15 @@ def _num_agreement(a: list, b: list) -> tuple[np.ndarray, ...]:
 
 
 def _idf_agreement(a: list, b: list, countries: list,
-                   idf: dict[str, dict[str, float]]) -> tuple[np.ndarray, ...]:
+                   idf: dict[str, dict[str, float]],
+                   fallbacks: dict[str, float] | None = None) -> tuple[np.ndarray, ...]:
     """Per pair: IDF-weighted token Jaccard, max IDF of an unmatched token per side,
-    and the unmatched token count per side. Tokens match fuzzily, so typos agree."""
+    and the unmatched token count per side. Tokens match fuzzily, so typos agree.
+
+    `fallbacks` (country -> weight for a token missing from the table) is passed when
+    `idf` is a per-task subset of the full table, so the fallback still comes from the
+    full vocabulary.
+    """
     n = len(a)
     jacc = np.full(n, -1.0, np.float32)
     unm_a, unm_b = np.zeros(n, np.float32), np.zeros(n, np.float32)
@@ -277,37 +292,130 @@ def _idf_agreement(a: list, b: list, countries: list,
 
     # The same token pairs recur across thousands of candidate pairs, so each distinct
     # (x, y) is scored once. Bounded: an unbounded cache over 12M test pairs would grow
-    # without limit.
+    # without limit. Only called for x != y with len(x) > 2; equal tokens and short
+    # tokens are settled before reaching it.
     @lru_cache(maxsize=1 << 20)
-    def agree(x: str, y: str) -> bool:
-        return x == y or (len(x) > 2 and fuzz.ratio(x, y) >= TOKEN_MATCH_RATIO)
+    def near(x: str, y: str) -> bool:
+        return fuzz.ratio(x, y) >= TOKEN_MATCH_RATIO
 
     # A token unseen in the country table (impossible for its own records) gets the
     # rarest weight the table holds. Once per country, not per pair: it scans the vocab.
-    fallbacks = {c: max(t.values(), default=1.0) for c, t in idf.items()}
+    if fallbacks is None:
+        fallbacks = {c: max(t.values(), default=1.0) for c, t in idf.items()}
     for i, (ta, tb, c) in enumerate(zip(a, b, countries)):
         if not ta or not tb:
             continue
         table = idf.get(c, {})
         fallback = fallbacks.get(c, 1.0)
-        wa = [table.get(x, fallback) for x in ta]
-        wb = [table.get(y, fallback) for y in tb]
-        ma = [any(agree(x, y) for y in tb) for x in ta]
-        mb = [any(agree(x, y) for x in ta) for y in tb]
-        matched = (sum(w for w, m in zip(wa, ma) if m)
-                   + sum(w for w, m in zip(wb, mb) if m))
-        total = sum(wa) + sum(wb)
+        sa, sb = set(ta), set(tb)
+        # x agrees with some y when equal (set lookup) or, for len(x) > 2, near one.
+        # Same predicate as before, evaluated exact-first so most tokens skip fuzz.
+        long_a = [x for x in ta if len(x) > 2]
+        fuzzy_a = {x for x in long_a if x not in sb and any(near(x, y) for y in tb)}
+        fuzzy_b = {y for y in tb if y not in sa and any(near(x, y) for x in long_a)}
+        matched = total = 0.0
+        miss_a = miss_b = 0
+        worst_a = worst_b = 0.0
+        for x in ta:
+            w = table.get(x, fallback)
+            total += w
+            if x in sb or x in fuzzy_a:
+                matched += w
+            else:
+                miss_a += 1
+                worst_a = max(worst_a, w)
+        for y in tb:
+            w = table.get(y, fallback)
+            total += w
+            if y in sa or y in fuzzy_b:
+                matched += w
+            else:
+                miss_b += 1
+                worst_b = max(worst_b, w)
+        n_tok = len(ta) + len(tb)
         # Every token in every record of the country has IDF 0; fall back to counts.
-        jacc[i] = (matched / total if total > 0
-                   else (ma.count(True) + mb.count(True)) / (len(ma) + len(mb)))
-        unm_a[i] = max((w for w, m in zip(wa, ma) if not m), default=0.0)
-        unm_b[i] = max((w for w, m in zip(wb, mb) if not m), default=0.0)
-        cnt_a[i], cnt_b[i] = ma.count(False), mb.count(False)
+        jacc[i] = matched / total if total > 0 else (n_tok - miss_a - miss_b) / n_tok
+        unm_a[i], unm_b[i] = worst_a, worst_b
+        cnt_a[i], cnt_b[i] = miss_a, miss_b
     return jacc, unm_a, unm_b, cnt_a, cnt_b
 
 
+def _idf_task(a: list, b: list, countries: list, idf: dict,
+              fallbacks: dict) -> tuple[np.ndarray, ...]:
+    """Worker entry point for _idf_agreement; module-level so spawn can import it."""
+    return _idf_agreement(a, b, countries, idf, fallbacks)
+
+
+def _idf_subset(a: list, b: list, countries: list,
+                idf: dict[str, dict[str, float]]) -> dict[str, dict[str, float]]:
+    """The slice of `idf` one task needs, so a worker is sent kilobytes, not the table."""
+    need: dict[str, set[str]] = {}
+    for ta, tb, c in zip(a, b, countries):
+        if ta and tb:
+            bucket = need.setdefault(c, set())
+            bucket.update(ta)
+            bucket.update(tb)
+    out: dict[str, dict[str, float]] = {}
+    for c, toks in need.items():
+        table = idf.get(c, {})
+        out[c] = {t: table[t] for t in toks if t in table}
+    return out
+
+
+# Pairs per feature chunk. Each chunk is joined to the text index and converted to
+# Python lists on its own, so peak memory is one chunk's objects rather than a whole
+# candidate part's (India test parts are ~2.8M pairs; converting a part at once held
+# several GB of Python lists and swapped a 16 GB machine).
+FEATURE_CHUNK_ROWS = 200_000
+
+
+def feature_workers() -> int:
+    """Processes for the IDF agreement loop; BER_FEATURE_WORKERS overrides."""
+    default = min(6, os.cpu_count() or 1)
+    return max(0, int(os.environ.get("BER_FEATURE_WORKERS", default)))
+
+
+def make_feature_pool(workers: int | None = None) -> ProcessPoolExecutor | None:
+    """A spawn pool for build_features, or None to run in-process."""
+    workers = feature_workers() if workers is None else workers
+    if workers <= 1:
+        return None
+    # spawn, not fork: see derive_text.
+    return ProcessPoolExecutor(max_workers=workers,
+                               mp_context=multiprocessing.get_context("spawn"))
+
+
+def _idf_features(a: list, b: list, countries: list, idf: dict[str, dict[str, float]],
+                  pool: ProcessPoolExecutor | None) -> list:
+    """_idf_agreement over one chunk, split across `pool` when given.
+
+    Returns a list of futures-or-results; resolve with _gather so the caller can do
+    other work while the workers run.
+    """
+    if pool is None:
+        return [_idf_agreement(a, b, countries, idf)]
+    fallbacks = {c: max(t.values(), default=1.0) for c, t in idf.items()}
+    n_tasks = max(1, pool._max_workers)
+    step_ = -(-len(a) // n_tasks) if a else 1
+    futs = []
+    for i in range(0, len(a), step_):
+        sa, sb, sc = a[i:i + step_], b[i:i + step_], countries[i:i + step_]
+        futs.append(pool.submit(_idf_task, sa, sb, sc, _idf_subset(sa, sb, sc, idf),
+                                fallbacks))
+    return futs
+
+
+def _gather(parts: list) -> tuple[np.ndarray, ...]:
+    """Concatenate _idf_features results (futures or tuples) in order."""
+    done = [p.result() if hasattr(p, "result") else p for p in parts]
+    if not done:
+        return tuple(np.zeros(0, np.float32) for _ in range(5))
+    return tuple(np.concatenate([d[k] for d in done]) for k in range(5))
+
+
 def build_features(cands: pl.DataFrame, text: pl.DataFrame,
-                   idf: dict[str, dict[str, dict[str, float]]] | None = None) -> pl.DataFrame:
+                   idf: dict[str, dict[str, dict[str, float]]] | None = None,
+                   pool: ProcessPoolExecutor | None = None) -> pl.DataFrame:
     """Pair features for one candidate block. Returns s1_id, cand_id and FEATURES.
 
     Every feature is computed from the pair and from the candidate lists already in
@@ -315,14 +423,10 @@ def build_features(cands: pl.DataFrame, text: pl.DataFrame,
     """
     if idf is None:
         idf = {"name": token_idf(text, "name_toks"), "addr": token_idf(text, "addr_toks")}
-    side = {"a": "s1_id", "b": "cand_id"}
-    cols = (*TEXT_COLS, *DERIVED_COLS)
-    df = cands
-    for suffix, key in side.items():
-        df = df.join(text.select("entity_id", *cols)
-                     .rename({c: f"{c}_{suffix}" for c in cols} | {"entity_id": key}),
-                     on=key, how="left")
-    df = df.with_columns(
+    # Window features need the whole block (every candidate of an S1, every rival of a
+    # candidate), and they only read `cands`, so they are computed before chunking.
+    # Everything after is per pair, so row chunks give identical values.
+    windowed = cands.with_columns(
         pl.len().over("s1_id").alias("n_cand"),
         (pl.col("cos_comb").max().over("s1_id") - pl.col("cos_comb")).alias("cos_gap_top"),
         pl.col("cos_comb").rank("ordinal", descending=True).over("s1_id")
@@ -333,6 +437,30 @@ def build_features(cands: pl.DataFrame, text: pl.DataFrame,
         (pl.col("cos_comb").max().over("cand_id") - pl.col("cos_comb")).alias("cos_gap_owner"),
         pl.len().over("cand_id").alias("n_rivals"),
     )
+    lookup = text.select("entity_id", *TEXT_COLS, *DERIVED_COLS)
+    out = [_pair_features(windowed.slice(i, FEATURE_CHUNK_ROWS), lookup, idf, pool)
+           for i in range(0, windowed.height, FEATURE_CHUNK_ROWS)]
+    if not out:
+        return _pair_features(windowed, lookup, idf, None)
+    return pl.concat(out)
+
+
+def _pair_features(chunk: pl.DataFrame, lookup: pl.DataFrame,
+                   idf: dict[str, dict[str, dict[str, float]]],
+                   pool: ProcessPoolExecutor | None) -> pl.DataFrame:
+    """Per-pair features for one row chunk of a windowed candidate block."""
+    cols = (*TEXT_COLS, *DERIVED_COLS)
+    df = chunk
+    for suffix, key in {"a": "s1_id", "b": "cand_id"}.items():
+        df = df.join(lookup.rename({c: f"{c}_{suffix}" for c in cols} | {"entity_id": key}),
+                     on=key, how="left")
+    # The IDF loop is the slow part (pure Python); start it on the workers first and
+    # compute the rapidfuzz features (already multi-core C++) while it runs.
+    countries = df["country"].to_list()
+    idf_jobs = {prefix: _idf_features(df[f"{col}_a"].to_list(), df[f"{col}_b"].to_list(),
+                                      countries, table, pool)
+                for prefix, col, table in (("", "name_toks", idf["name"]),
+                                           ("a_", "addr_toks", idf["addr"]))}
     feats = {
         "name_tsr": _fuzz(df["name_norm_a"], df["name_norm_b"], fuzz.token_set_ratio),
         "name_ratio": _fuzz(df["name_norm_a"], df["name_norm_b"], fuzz.ratio),
@@ -352,11 +480,9 @@ def build_features(cands: pl.DataFrame, text: pl.DataFrame,
     for name, arr in zip(("num_match", "num_conflict", "num_overlap", "num_first_eq"),
                          _num_agreement(df["nums_a"].to_list(), df["nums_b"].to_list())):
         feats[name] = arr
-    countries = df["country"].to_list()
-    for prefix, col, table in (("", "name_toks", idf["name"]), ("a_", "addr_toks", idf["addr"])):
-        vals = _idf_agreement(df[f"{col}_a"].to_list(), df[f"{col}_b"].to_list(),
-                              countries, table)
-        for name, arr in zip(("idf_jacc", "unm_idf_a", "unm_idf_b", "unm_n_a", "unm_n_b"), vals):
+    for prefix, jobs in idf_jobs.items():
+        for name, arr in zip(("idf_jacc", "unm_idf_a", "unm_idf_b", "unm_n_a", "unm_n_b"),
+                             _gather(jobs)):
             feats[prefix + name] = arr
 
     def eq(col: str) -> pl.Expr:
@@ -443,11 +569,16 @@ def _run_train(cfg, mode: str, metrics: dict) -> dict:
     idf = corpus_idf(cfg, "train")
     text = _text_index(cfg, "train", _pair_entities(cfg, "train", pl.Series(all_s1)))
     frames = []
+    pool = make_feature_pool()
     with step("stage3 features split=train"):
-        for part in _part_files(cfg, "train"):
-            c = pl.read_parquet(part).filter(pl.col("s1_id").is_in(id_set))
-            if c.height:
-                frames.append(build_features(c, text, idf))
+        try:
+            for part in _part_files(cfg, "train"):
+                c = pl.read_parquet(part).filter(pl.col("s1_id").is_in(id_set))
+                if c.height:
+                    frames.append(build_features(c, text, idf, pool))
+        finally:
+            if pool is not None:
+                pool.shutdown()
     del text
     feats = pl.concat(frames)
     del frames
@@ -556,18 +687,32 @@ def _run_test(cfg, metrics: dict) -> dict:
     idf = corpus_idf(cfg, "test")
     text = _text_index(cfg, "test", _pair_entities(cfg, "test"))
     pred: dict[str, set[str]] = {}
+    scored_parts: list[pl.DataFrame] = []
+    pool = make_feature_pool()
     with step("stage3 score+decide split=test"):
-        for part in _part_files(cfg, "test"):
-            cands = pl.read_parquet(part)
-            if cands.height == 0:
-                # A country with no candidates (merge skipped it) predicts nothing;
-                # its entities still get empty rows from write_submission.
-                continue
-            f = build_features(cands, text, idf)
-            scored = f.select("s1_id", "cand_id").with_columns(
-                pl.Series("score", model.predict_proba(_matrix(f))[:, 1].astype(np.float64)))
-            # Parts hold complete s1 blocks, so per-entity rules see every candidate.
-            pred.update(_apply_best(scored, best))
+        try:
+            for part in _part_files(cfg, "test"):
+                cands = pl.read_parquet(part)
+                if cands.height == 0:
+                    # A country with no candidates (merge skipped it) predicts nothing;
+                    # its entities still get empty rows from write_submission.
+                    continue
+                f = build_features(cands, text, idf, pool)
+                scored = f.select("s1_id", "cand_id").with_columns(
+                    pl.Series("score", model.predict_proba(_matrix(f))[:, 1].astype(np.float64)))
+                del f
+                # Parts hold complete s1 blocks, so per-entity rules see every candidate.
+                pred.update(_apply_best(scored, best))
+                scored_parts.append(scored)
+        finally:
+            if pool is not None:
+                pool.shutdown()
+    # Saved so a different decision rule can be applied to test without re-scoring:
+    # python -m src.redecide --t1 ... (seconds instead of the whole stage).
+    if scored_parts:
+        write_parquet(pl.concat(scored_parts), test_scores_path(cfg),
+                      metadata={"config_hash": cfg.hash, "stage": "3", "split": "test"})
+    del scored_parts
     all_s1 = _all_s1(cfg, "test")
     out = Path(cfg.paths.output) / "matching_results.tsv"
     write_submission(pred, all_s1, str(out))
