@@ -1,12 +1,13 @@
 import numpy as np
 import polars as pl
 
-from src.stage3_model import FEATURES, _half, build_features
+from src.stage3_model import FEATURES, _half, build_features, derive_text
 
 
 def _text() -> pl.DataFrame:
-    return pl.DataFrame({
+    return derive_text(pl.DataFrame({
         "entity_id": ["S1-1", "S2-1", "S3-1"],
+        "country": ["india", "india", "india"],
         "name_norm": ["acme steel pvt ltd", "acme steel private limited", "zeta foods"],
         "name_core": ["acme steel", "acme steel", "zeta foods"],
         "name_legal": ["pvt ltd", "pvt ltd", None],
@@ -17,7 +18,7 @@ def _text() -> pl.DataFrame:
         "name_freq": [3, 3, 1],
         "digit_groups": [["12", "411001"], ["12", "411001"], []],
         "name_numerals": [[], [], []],
-    }, schema_overrides={"name_freq": pl.UInt32})
+    }, schema_overrides={"name_freq": pl.UInt32}))
 
 
 def _cands() -> pl.DataFrame:
@@ -60,3 +61,49 @@ def test_half_split_is_deterministic_and_roughly_balanced():
     a, b = _half(ids, 7), _half(ids, 7)
     assert np.array_equal(a, b)
     assert 0.4 < a.mean() < 0.6
+
+
+def _pair(name_a, addr_a, name_b, addr_b):
+    """Features of one S1-1/S2-1 pair with the given text (other columns neutral)."""
+    t = _text().head(2).with_columns(pl.Series("name_norm", [name_a, name_b]),
+                                     pl.Series("name_core", [name_a, name_b]),
+                                     pl.Series("address_norm", [addr_a, addr_b]))
+    t = derive_text(t.drop("sk", "skc", "nonlatin", "askel", "nums", "name_toks",
+                           "addr_toks"))
+    return build_features(_cands().head(1), t).row(0, named=True)
+
+
+def test_indic_script_name_matches_its_latin_form_on_skeleton_features():
+    same = _pair("shiva services private limited", "", "शिवा सर्विसेज प्राइवेट लिमिटेड", "")
+    other = _pair("shiva services private limited", "", "गणेश फूड्स प्राइवेट लिमिटेड", "")
+    assert same["name_tsr"] < 0.5                  # the raw string features are blind
+    assert same["sk_tsr"] > 0.9 > other["sk_tsr"]
+    assert same["script_mix"] == 1
+
+
+def test_conflicting_address_number_is_counted():
+    same = _pair("kgs india", "20 b abdul hamid st kolkata", "kgs india", "0020 b abdul hamid st kolkata")
+    diff = _pair("kgs india", "20 b abdul hamid st kolkata", "kgs india", "31 b abdul hamid st kolkata")
+    assert same["num_conflict"] == 0 and same["num_first_eq"] == 1
+    assert diff["num_conflict"] == 1 and diff["num_first_eq"] == 0
+
+
+def test_unmatched_distinctive_token_is_flagged():
+    f = _pair("jaipur media", "", "jaipur grenden", "")
+    assert f["unm_n_a"] == 1 and f["unm_n_b"] == 1 and f["unm_idf_a"] > 0
+    typo = _pair("aradhya infratech", "", "aradhya infatech", "")
+    assert typo["unm_n_a"] == 0 and typo["idf_jacc"] == 1.0
+
+
+def test_streamed_corpus_idf_equals_in_memory_idf(tmp_path, monkeypatch):
+    import types
+
+    import src.stage3_model as m
+    text = _text()
+    (tmp_path / "train").mkdir()
+    text.select("entity_id", "country", *m.TEXT_COLS).write_parquet(tmp_path / "train" / "norm.parquet")
+    cfg = types.SimpleNamespace(paths=types.SimpleNamespace(artifacts=str(tmp_path)))
+    monkeypatch.setattr(m, "DERIVE_CHUNK_ROWS", 1)      # one record per worker chunk
+    streamed = m.corpus_idf(cfg, "train")
+    assert streamed["name"] == m.token_idf(text, "name_toks")
+    assert streamed["addr"] == m.token_idf(text, "addr_toks")

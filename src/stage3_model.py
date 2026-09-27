@@ -19,6 +19,11 @@ model, already installed, and no new dependency two days before the deadline.
 from __future__ import annotations
 
 import json
+import multiprocessing
+import os
+import re
+from concurrent.futures import ProcessPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 
 import joblib
@@ -31,6 +36,7 @@ from src.io_utils import step, write_json, write_parquet
 from src.metrics import f05_breakdown, macro_f05
 from src.stage2b_baseline import (_all_s1, _apply_best, _part_files, tune,
                                   write_submission)
+from src.translit import skeleton, transliterate
 
 TEXT_COLS = ("name_norm", "name_core", "name_legal", "address_norm", "postcode_guess",
              "house_number", "addr_tier", "name_freq", "digit_groups", "name_numerals")
@@ -43,7 +49,22 @@ FEATURES = (
     "addr_tsr", "addr_tsort", "addr_partial",
     "pc_eq", "pc_both", "hn_eq", "hn_both", "digits_jacc", "numerals_eq",
     "tier_a", "tier_b", "freq_a", "freq_b", "len_a", "len_b",
+    # Script-independent name similarity (experiments/LOG.md H1): ~25% of India S2
+    # names are in an Indic script while S1 is Latin, so the string features above say
+    # nothing for those pairs.
+    "sk_tsr", "sk_ratio", "sk_partial", "skc_tsr", "script_mix",
+    # Address number agreement (H2): near-identical names at `b 129` vs `c 129`.
+    "num_match", "num_conflict", "num_overlap", "num_first_eq", "askel_tsr",
+    # Rarity-weighted token agreement on name (H5) and address (H6): shared city words
+    # must not outvote one conflicting distinctive word.
+    "idf_jacc", "unm_idf_a", "unm_idf_b", "unm_n_a", "unm_n_b",
+    "a_idf_jacc", "a_unm_idf_a", "a_unm_idf_b", "a_unm_n_a", "a_unm_n_b",
 )
+# Columns derived once per entity in _text_index, then joined onto both pair sides.
+DERIVED_COLS = ("sk", "skc", "nonlatin", "askel", "nums", "name_toks", "addr_toks")
+_NUM_RE = re.compile(r"\d+[a-z]?")
+# Two skeleton tokens agree when equal, or (both longer than 2) at rapidfuzz ratio >= this.
+TOKEN_MATCH_RATIO = 80
 
 
 def model_path(cfg) -> Path:
@@ -58,9 +79,150 @@ def best_path(cfg) -> Path:
     return Path(cfg.paths.reports) / "stage3_best.json"
 
 
-def _text_index(cfg, split: str) -> pl.DataFrame:
+def _norm_text(cfg, split: str) -> pl.LazyFrame:
     return (pl.scan_parquet(Path(cfg.paths.artifacts) / split / "norm.parquet")
-            .select("entity_id", *TEXT_COLS).collect())
+            .select("entity_id", "country", *TEXT_COLS))
+
+
+def _text_index(cfg, split: str, ids: pl.Series) -> pl.DataFrame:
+    """Per-entity text plus derived columns, for the entities in `ids` only.
+
+    The derived columns (skeletons, number tokens, token lists) are computed once per
+    entity rather than once per pair: an entity appears in up to ~100 pairs. Only
+    entities that occur in a candidate pair are derived, about 1.1M of the 12.5M
+    records: deriving all of them held ~12 GB and was killed on a 16 GB machine.
+    """
+    return derive_text(_norm_text(cfg, split)
+                       .join(ids.to_frame("entity_id").lazy(), on="entity_id", how="semi")
+                       .collect())
+
+
+def _pair_entities(cfg, split: str, s1_ids: pl.Series | None = None) -> pl.Series:
+    """Distinct entity ids on either side of the split's candidate pairs."""
+    lf = pl.scan_parquet([str(p) for p in _part_files(cfg, split)])
+    if s1_ids is not None:
+        lf = lf.filter(pl.col("s1_id").is_in(s1_ids.implode()))
+    return (lf.select(pl.concat_list("s1_id", "cand_id").alias("entity_id"))
+            .explode("entity_id").unique().collect().get_column("entity_id"))
+
+
+# Rows per worker task in derive_text; below twice this it runs in-process.
+DERIVE_CHUNK_ROWS = 250_000
+
+
+def _derive_chunk(chunk: pl.DataFrame) -> pl.DataFrame:
+    """DERIVED_COLS for one chunk; module-level so worker processes can run it.
+
+    Returns a Polars frame rather than Python lists: over 12.5M records the lists alone
+    run to several GB, and returning them from workers doubles that and swaps a 16 GB
+    machine (measured: the first promotion run stalled for 50 min in the kernel).
+    """
+    names = chunk.get_column("name_norm").fill_null("").to_list()
+    cores = chunk.get_column("name_core").fill_null("").to_list()
+    addrs = chunk.get_column("address_norm").fill_null("").to_list()
+    sk = [skeleton(x) for x in names]
+    askel = [skeleton(x) for x in addrs]
+    lst = pl.List(pl.String)
+    return pl.DataFrame([
+        pl.Series("sk", sk),
+        pl.Series("skc", [skeleton(x) for x in cores]),
+        pl.Series("nonlatin", [int(not x.isascii()) for x in names], dtype=pl.Int8),
+        pl.Series("askel", askel),
+        pl.Series("nums", [_NUM_RE.findall(transliterate(x).lower()) for x in addrs], dtype=lst),
+        # Token lists are the skeleton's distinct words, in order.
+        pl.Series("name_toks", [list(dict.fromkeys(x.split())) for x in sk], dtype=lst),
+        pl.Series("addr_toks", [list(dict.fromkeys(x.split())) for x in askel], dtype=lst),
+    ])
+
+
+def derive_text(text: pl.DataFrame) -> pl.DataFrame:
+    """Add DERIVED_COLS to a frame holding entity_id, country and TEXT_COLS.
+
+    Transliteration is Python per record (~70 us), which is ~15 min over the 12.5M
+    train records on one core, so large frames are split across processes.
+    """
+    cols = ["name_norm", "name_core", "address_norm"]
+    if text.height < 2 * DERIVE_CHUNK_ROWS:
+        derived = _derive_chunk(text.select(cols))
+    else:
+        chunks = (text.slice(i, DERIVE_CHUNK_ROWS).select(cols)
+                  for i in range(0, text.height, DERIVE_CHUNK_ROWS))
+        # spawn, not fork: a forked child inherits Polars' thread pool in whatever state
+        # it was in and deadlocks on first use (measured: hung at 0% CPU).
+        with ProcessPoolExecutor(mp_context=multiprocessing.get_context("spawn")) as pool:
+            derived = pl.concat(pool.map(_derive_chunk, chunks))
+    return pl.concat([text, derived], how="horizontal")
+
+
+def _idf_from_counts(counts: pl.DataFrame, n: pl.DataFrame,
+                     col: str) -> dict[str, dict[str, float]]:
+    """country -> token -> log(N / df) from (country, col, df) and (country, n) frames."""
+    df = (counts.join(n, on="country")
+          .with_columns((pl.col("n").cast(pl.Float64) / pl.col("df")).log().alias("idf")))
+    out: dict[str, dict[str, float]] = {c: {} for c in n["country"].to_list()}
+    for (country,), grp in df.group_by("country"):
+        out[country] = dict(zip(grp[col].to_list(), grp["idf"].to_list()))
+    return out
+
+
+def _doc_freq(text: pl.DataFrame, col: str) -> pl.DataFrame:
+    # Token lists are already distinct per record, so a token count is its df.
+    return (text.select("country", col).explode(col).drop_nulls(col)
+            .group_by("country", col).agg(pl.len().alias("df")))
+
+
+def token_idf(text: pl.DataFrame, col: str) -> dict[str, dict[str, float]]:
+    """country -> token -> log(N / df), over every record of `text` in the country.
+
+    Unsupervised document frequency, so train and test each compute their own from
+    their own records. Per country because "mumbai" is rare in the US and everywhere in
+    India.
+    """
+    return _idf_from_counts(_doc_freq(text, col),
+                            text.group_by("country").agg(pl.len().alias("n")), col)
+
+
+def _chunk_doc_freq(path: str, offset: int,
+                    length: int) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
+    """(n, name df, address df) of one row slice of norm.parquet.
+
+    The worker reads its own slice, so the parent never holds or pickles the corpus.
+    """
+    chunk = (pl.scan_parquet(path).slice(offset, length)
+             .select("country", "name_norm", "name_core", "address_norm").collect())
+    d = pl.concat([chunk.select("country"), _derive_chunk(chunk)], how="horizontal")
+    return (d.group_by("country").agg(pl.len().alias("n")),
+            _doc_freq(d, "name_toks"), _doc_freq(d, "addr_toks"))
+
+
+# Worker cap for corpus_idf. Each spawned worker imports the stack and holds one
+# chunk (~0.6 GB measured); 12 of them plus the parent reached 12.7 GB on a 16 GB box.
+IDF_MAX_WORKERS = 6
+
+
+def corpus_idf(cfg, split: str) -> dict[str, dict[str, dict[str, float]]]:
+    """Name and address IDF over EVERY record of the split, not just paired entities.
+
+    Streamed: workers read one slice each and return only token counts, so peak memory
+    is the counts plus one chunk per worker, never the derived columns of all records.
+    """
+    path = str(Path(cfg.paths.artifacts) / split / "norm.parquet")
+    n_rows = pl.scan_parquet(path).select(pl.len()).collect().item()
+    offsets = list(range(0, n_rows, DERIVE_CHUNK_ROWS))
+    ns, names, addrs = [], [], []
+    workers = min(IDF_MAX_WORKERS, os.cpu_count() or 1, max(len(offsets), 1))
+    # spawn, not fork: see derive_text.
+    with ProcessPoolExecutor(max_workers=workers,
+                             mp_context=multiprocessing.get_context("spawn")) as pool:
+        for n, name_df, addr_df in pool.map(_chunk_doc_freq, [path] * len(offsets), offsets,
+                                            [DERIVE_CHUNK_ROWS] * len(offsets)):
+            ns.append(n); names.append(name_df); addrs.append(addr_df)
+    n = pl.concat(ns).group_by("country").agg(pl.col("n").sum())
+
+    def total(frames: list[pl.DataFrame], col: str) -> pl.DataFrame:
+        return pl.concat(frames).group_by("country", col).agg(pl.col("df").sum())
+    return {"name": _idf_from_counts(total(names, "name_toks"), n, "name_toks"),
+            "addr": _idf_from_counts(total(addrs, "addr_toks"), n, "addr_toks")}
 
 
 def _fuzz(left: pl.Series, right: pl.Series, scorer) -> np.ndarray:
@@ -82,17 +244,84 @@ def _jaccard(a: pl.Series, b: pl.Series) -> np.ndarray:
     return out
 
 
-def build_features(cands: pl.DataFrame, text: pl.DataFrame) -> pl.DataFrame:
+def _num_agreement(a: list, b: list) -> tuple[np.ndarray, ...]:
+    """Per pair: matching / conflicting number tokens, overlap coefficient, first equal."""
+    n = len(a)
+    match = np.zeros(n, np.float32)
+    conflict = np.zeros(n, np.float32)
+    overlap = np.full(n, -1.0, np.float32)
+    first_eq = np.full(n, -1.0, np.float32)
+
+    def strip0(x: str) -> str:
+        return x.lstrip("0") or "0"     # "0019" and "19" are one number
+
+    for i, (x, y) in enumerate(zip(a, b)):
+        if not x or not y:
+            continue
+        sx, sy = {strip0(v) for v in x}, {strip0(v) for v in y}
+        inter = len(sx & sy)
+        small = min(len(sx), len(sy))
+        match[i], conflict[i], overlap[i] = inter, small - inter, inter / small
+        first_eq[i] = float(strip0(x[0]) == strip0(y[0]))
+    return match, conflict, overlap, first_eq
+
+
+def _idf_agreement(a: list, b: list, countries: list,
+                   idf: dict[str, dict[str, float]]) -> tuple[np.ndarray, ...]:
+    """Per pair: IDF-weighted token Jaccard, max IDF of an unmatched token per side,
+    and the unmatched token count per side. Tokens match fuzzily, so typos agree."""
+    n = len(a)
+    jacc = np.full(n, -1.0, np.float32)
+    unm_a, unm_b = np.zeros(n, np.float32), np.zeros(n, np.float32)
+    cnt_a, cnt_b = np.zeros(n, np.float32), np.zeros(n, np.float32)
+
+    # The same token pairs recur across thousands of candidate pairs, so each distinct
+    # (x, y) is scored once. Bounded: an unbounded cache over 12M test pairs would grow
+    # without limit.
+    @lru_cache(maxsize=1 << 20)
+    def agree(x: str, y: str) -> bool:
+        return x == y or (len(x) > 2 and fuzz.ratio(x, y) >= TOKEN_MATCH_RATIO)
+
+    # A token unseen in the country table (impossible for its own records) gets the
+    # rarest weight the table holds. Once per country, not per pair: it scans the vocab.
+    fallbacks = {c: max(t.values(), default=1.0) for c, t in idf.items()}
+    for i, (ta, tb, c) in enumerate(zip(a, b, countries)):
+        if not ta or not tb:
+            continue
+        table = idf.get(c, {})
+        fallback = fallbacks.get(c, 1.0)
+        wa = [table.get(x, fallback) for x in ta]
+        wb = [table.get(y, fallback) for y in tb]
+        ma = [any(agree(x, y) for y in tb) for x in ta]
+        mb = [any(agree(x, y) for x in ta) for y in tb]
+        matched = (sum(w for w, m in zip(wa, ma) if m)
+                   + sum(w for w, m in zip(wb, mb) if m))
+        total = sum(wa) + sum(wb)
+        # Every token in every record of the country has IDF 0; fall back to counts.
+        jacc[i] = (matched / total if total > 0
+                   else (ma.count(True) + mb.count(True)) / (len(ma) + len(mb)))
+        unm_a[i] = max((w for w, m in zip(wa, ma) if not m), default=0.0)
+        unm_b[i] = max((w for w, m in zip(wb, mb) if not m), default=0.0)
+        cnt_a[i], cnt_b[i] = ma.count(False), mb.count(False)
+    return jacc, unm_a, unm_b, cnt_a, cnt_b
+
+
+def build_features(cands: pl.DataFrame, text: pl.DataFrame,
+                   idf: dict[str, dict[str, dict[str, float]]] | None = None) -> pl.DataFrame:
     """Pair features for one candidate block. Returns s1_id, cand_id and FEATURES.
 
     Every feature is computed from the pair and from the candidate lists already in
     the block, never from labels, so the same code serves train and test.
     """
+    if idf is None:
+        idf = {"name": token_idf(text, "name_toks"), "addr": token_idf(text, "addr_toks")}
     side = {"a": "s1_id", "b": "cand_id"}
+    cols = (*TEXT_COLS, *DERIVED_COLS)
     df = cands
     for suffix, key in side.items():
-        df = df.join(text.rename({c: f"{c}_{suffix}" for c in TEXT_COLS}
-                                 | {"entity_id": key}), on=key, how="left")
+        df = df.join(text.select("entity_id", *cols)
+                     .rename({c: f"{c}_{suffix}" for c in cols} | {"entity_id": key}),
+                     on=key, how="left")
     df = df.with_columns(
         pl.len().over("s1_id").alias("n_cand"),
         (pl.col("cos_comb").max().over("s1_id") - pl.col("cos_comb")).alias("cos_gap_top"),
@@ -114,7 +343,21 @@ def build_features(cands: pl.DataFrame, text: pl.DataFrame) -> pl.DataFrame:
         "addr_tsort": _fuzz(df["address_norm_a"], df["address_norm_b"], fuzz.token_sort_ratio),
         "addr_partial": _fuzz(df["address_norm_a"], df["address_norm_b"], fuzz.partial_ratio),
         "digits_jacc": _jaccard(df["digit_groups_a"], df["digit_groups_b"]),
+        "sk_tsr": _fuzz(df["sk_a"], df["sk_b"], fuzz.token_set_ratio),
+        "sk_ratio": _fuzz(df["sk_a"], df["sk_b"], fuzz.ratio),
+        "sk_partial": _fuzz(df["sk_a"], df["sk_b"], fuzz.partial_ratio),
+        "skc_tsr": _fuzz(df["skc_a"], df["skc_b"], fuzz.token_set_ratio),
+        "askel_tsr": _fuzz(df["askel_a"], df["askel_b"], fuzz.token_set_ratio),
     }
+    for name, arr in zip(("num_match", "num_conflict", "num_overlap", "num_first_eq"),
+                         _num_agreement(df["nums_a"].to_list(), df["nums_b"].to_list())):
+        feats[name] = arr
+    countries = df["country"].to_list()
+    for prefix, col, table in (("", "name_toks", idf["name"]), ("a_", "addr_toks", idf["addr"])):
+        vals = _idf_agreement(df[f"{col}_a"].to_list(), df[f"{col}_b"].to_list(),
+                              countries, table)
+        for name, arr in zip(("idf_jacc", "unm_idf_a", "unm_idf_b", "unm_n_a", "unm_n_b"), vals):
+            feats[prefix + name] = arr
 
     def eq(col: str) -> pl.Expr:
         return (pl.col(f"{col}_a") == pl.col(f"{col}_b")).fill_null(False).cast(pl.Int8)
@@ -134,6 +377,8 @@ def build_features(cands: pl.DataFrame, text: pl.DataFrame) -> pl.DataFrame:
         pl.col("name_freq_a").alias("freq_a"), pl.col("name_freq_b").alias("freq_b"),
         pl.col("name_norm_a").str.len_chars().alias("len_a"),
         pl.col("name_norm_b").str.len_chars().alias("len_b"),
+        (pl.col("nonlatin_a").fill_null(0) + pl.col("nonlatin_b").fill_null(0))
+          .alias("script_mix"),
         *[pl.Series(k, v) for k, v in feats.items()],
     )
     return out.select("s1_id", "cand_id",
@@ -195,13 +440,14 @@ def _train_ids(cfg, mode: str) -> tuple[list[str], dict[str, set[str]], list[str
 def _run_train(cfg, mode: str, metrics: dict) -> dict:
     all_s1, truth, countries = _train_ids(cfg, mode)
     id_set = pl.Series(all_s1).implode()
-    text = _text_index(cfg, "train")
+    idf = corpus_idf(cfg, "train")
+    text = _text_index(cfg, "train", _pair_entities(cfg, "train", pl.Series(all_s1)))
     frames = []
     with step("stage3 features split=train"):
         for part in _part_files(cfg, "train"):
             c = pl.read_parquet(part).filter(pl.col("s1_id").is_in(id_set))
             if c.height:
-                frames.append(build_features(c, text))
+                frames.append(build_features(c, text, idf))
     del text
     feats = pl.concat(frames)
     del frames
@@ -307,7 +553,8 @@ def _run_test(cfg, metrics: dict) -> dict:
         raise ValueError("saved model was trained on a different feature list; retrain")
     model, best = bundle["model"], json.loads(best_path(cfg).read_text())
     metrics["best"] = best
-    text = _text_index(cfg, "test")
+    idf = corpus_idf(cfg, "test")
+    text = _text_index(cfg, "test", _pair_entities(cfg, "test"))
     pred: dict[str, set[str]] = {}
     with step("stage3 score+decide split=test"):
         for part in _part_files(cfg, "test"):
@@ -316,7 +563,7 @@ def _run_test(cfg, metrics: dict) -> dict:
                 # A country with no candidates (merge skipped it) predicts nothing;
                 # its entities still get empty rows from write_submission.
                 continue
-            f = build_features(cands, text)
+            f = build_features(cands, text, idf)
             scored = f.select("s1_id", "cand_id").with_columns(
                 pl.Series("score", model.predict_proba(_matrix(f))[:, 1].astype(np.float64)))
             # Parts hold complete s1 blocks, so per-entity rules see every candidate.
