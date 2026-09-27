@@ -37,10 +37,10 @@ from src.stage2_vectorize import fit_country_vectorizers, iter_countries
 CANDIDATE_COLUMNS = [
     "s1_id", "cand_id", "cand_source", "country",
     "cos_name", "cos_addr", "cos_comb",
-    "rank_r1", "rank_r2", "rank_r3", "hit_r4", "rev_rank", "final_rank",
+    "rank_r1", "rank_r2", "rank_r3", "hit_r4", "rev_rank", "final_rank", "rank_r5",
 ]
 
-_RANK_COLS = ("rank_r1", "rank_r2", "rank_r3")
+_RANK_COLS = ("rank_r1", "rank_r2", "rank_r3", "rank_r5")
 # Ordering used for every cap and for final_rank. cand_id breaks cosine ties so the
 # candidate set does not depend on row order: without it a re-run reorders the fill.
 _ORDER = ("cos_comb", "cand_id")
@@ -108,6 +108,7 @@ def merge_candidates(hits: pl.DataFrame, cfg,
     if not hits.height:
         schema = {c: t for c, t in zip(hits.columns, hits.dtypes)}
         schema["final_rank"] = pl.Int32
+        schema.setdefault("rank_r5", pl.Int32)
         return pl.DataFrame(schema=schema).select(CANDIDATE_COLUMNS)
 
     # One row per pair. min() over ranks ignores nulls, so a pair found by R1 at rank 4
@@ -119,15 +120,24 @@ def merge_candidates(hits: pl.DataFrame, cfg,
               .agg(pl.col("cand_source").first(), pl.col("country").first(),
                    pl.col("cos_name").first(), pl.col("cos_addr").first(),
                    pl.col("cos_comb").first(),
-                   *[pl.col(c).min() for c in _RANK_COLS],
+                   *[pl.col(c).min() for c in _RANK_COLS if c in hits.columns],
                    pl.col("hit_r4").any(), pl.col("rev_rank").min()))
 
     # Protected: the top keep_top of each forward retriever by that retriever's own
     # rank, and every R4 hit. R4 is protected whatever its cosine, because its purpose
     # is to surface a record's likely owner even when the forward search ranked it low
     # (H2) -- capping it by cosine would discard exactly the evidence it was run for.
+    # R5 (name skeleton) gets its own, wider protection: its hits are the pairs the
+    # char n-gram cosines score low (script mismatch, typos), so filling by cos_comb
+    # would drop exactly what it was run for.
+    skel = cfg.get("stage2_skel", None) if hasattr(cfg, "get") else getattr(cfg, "stage2_skel", None)
+    keep_skel = int(skel.keep_top) if skel is not None else keep_top
+    if "rank_r5" not in merged.columns:
+        merged = merged.with_columns(pl.lit(None, dtype=pl.Int32).alias("rank_r5"))
     protected = pl.any_horizontal(
-        *[pl.col(c).is_not_null() & (pl.col(c) <= keep_top) for c in _RANK_COLS],
+        *[pl.col(c).is_not_null() & (pl.col(c) <= keep_top) for c in _RANK_COLS
+          if c != "rank_r5"],
+        pl.col("rank_r5").is_not_null() & (pl.col("rank_r5") <= keep_skel),
         pl.col("hit_r4"),
     )
     ranked = (merged.with_columns(_protected=protected)
@@ -161,7 +171,8 @@ def merge_candidates(hits: pl.DataFrame, cfg,
 # --- parts on disk -> candidates.parquet ---------------------------------------
 
 # Long-frame schema fed to merge_candidates: one row per (retriever, pair).
-_LONG_RANKS = {"R1": "rank_r1", "R2": "rank_r2", "R3": "rank_r3", "R4": "rev_rank"}
+_LONG_RANKS = {"R1": "rank_r1", "R2": "rank_r2", "R3": "rank_r3", "R4": "rev_rank",
+               "R5": "rank_r5"}
 
 
 def _empty_candidates() -> pl.DataFrame:
@@ -170,7 +181,7 @@ def _empty_candidates() -> pl.DataFrame:
         CANDIDATE_COLUMNS,
         [pl.String, pl.String, pl.Int8, pl.String, pl.Float32,
          pl.Float32, pl.Float32, pl.Int32, pl.Int32, pl.Int32,
-         pl.Boolean, pl.Int32, pl.Int32])})
+         pl.Boolean, pl.Int32, pl.Int32, pl.Int32])})
 
 
 def candidates_dir(cfg, split: str) -> Path:

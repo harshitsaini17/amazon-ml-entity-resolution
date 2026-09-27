@@ -31,7 +31,7 @@ from src.stage2_vectorize import (
 )
 
 # Retriever ids, in the order the merge prefers them when the same pair is found twice.
-RETRIEVERS = ("R1", "R2", "R3", "R4")
+RETRIEVERS = ("R1", "R2", "R3", "R4", "R5")
 
 _EMPTY_I = np.empty(0, dtype=np.int64)
 _EMPTY_F = np.empty(0, dtype=np.float32)
@@ -191,7 +191,7 @@ def hit_ranks(query_idx: np.ndarray) -> np.ndarray:
 
 # Columns the loop needs. Loaded per country, not per split: holding one country's
 # text is a few hundred MB, holding a split's is several GB.
-_LOAD = ["entity_id", "source", "name_core", "address_norm", "addr_tier"]
+_LOAD = ["entity_id", "source", "name_core", "address_norm", "addr_tier", "name_norm"]
 
 # Forward retrievers: (id, field, config attribute holding k).
 _FORWARD = (("R1", "name", "k_name"), ("R2", "addr", "k_addr"), ("R3", "comb", "k_comb"))
@@ -475,9 +475,82 @@ def _run_reverse(vecs, s1: pl.DataFrame, pool: pl.DataFrame, cfg, split: str,
     return {"queries": pool.height, "hits": n_hits, "k": k}
 
 
+def skel_k(cfg) -> int:
+    """R5's k; 0 (or no `stage2_skel` section) disables it."""
+    sec = cfg.get("stage2_skel", None)
+    return int(sec.k) if sec is not None else 0
+
+
+def _skel_texts(frame: pl.DataFrame) -> list[str]:
+    """skeleton(transliterate(name_norm)) per row. name_norm, not name_core: the legal
+    suffix ("pvt ltd", "private limited") carries the script-bridging words, and on
+    India val the core-name skeleton recovered 55 missed pairs where this recovers 780."""
+    from src.translit import skeleton
+    col = "name_norm" if "name_norm" in frame.columns else "name_core"
+    return [skeleton(x) for x in frame.get_column(col).fill_null("").to_list()]
+
+
+def _run_skel(queries: pl.DataFrame, pool: pl.DataFrame, cfg, split: str, country: str,
+              out_path: Path | None = None) -> dict:
+    """R5: S1 -> S2/S3 over word TF-IDF of the name's consonant skeleton.
+
+    R1's char n-grams on name_core miss two kinds of true pair that account for most
+    retrieval misses on India val: an Indic-script S2 name against a Latin S1 name, and
+    typo'd or reordered names. The skeleton transliterates and drops vowels, so both
+    sides land on the same words ("pvt", "sharma"), and word IDF with a max_df cut keeps
+    the generic words from swamping the search. Measured on India val over R1+R2+R4:
+    +780 of 4,700 missed true pairs at k=20, 16 new candidates per query.
+    """
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    from sklearn.preprocessing import normalize
+    sec = cfg.stage2_skel
+    k = int(sec.k)
+    pool_sk = _skel_texts(pool)
+    q_sk = _skel_texts(queries)
+    vec = TfidfVectorizer(min_df=int(sec.min_df), max_df=float(sec.max_df),
+                          sublinear_tf=True, dtype=np.float32, token_pattern=r"\S+")
+    try:
+        vec.fit(q_sk + pool_sk)
+    except ValueError:
+        # Every word pruned (tiny country): nothing to retrieve with.
+        vec = None
+    parts: list[pl.DataFrame] = []
+    n_hits = 0
+    if vec is not None:
+        def tx(texts: list[str]) -> sp.csr_matrix:
+            return normalize(vec.transform(texts).astype(np.float32), copy=False).tocsr()
+        pool_t = pool_matrix_t(tx(pool_sk))
+        del pool_sk
+        gc.collect()
+        pool_ids = pool.get_column("entity_id")
+        q_ids = queries.get_column("entity_id")
+        chunk_rows = int(cfg.stage2.query_chunk_rows)
+        threads = int(cfg.stage2.threads)
+        for start in range(0, len(q_sk), chunk_rows):
+            qi, pi, cos = topk_t(tx(q_sk[start:start + chunk_rows]), pool_t, k, threads)
+            if len(qi):
+                parts.append(pl.DataFrame({
+                    "s1_id": q_ids.slice(start, chunk_rows).gather(qi),
+                    "cand_id": pool_ids.gather(pi),
+                    "cos": cos,
+                    "rank": hit_ranks(qi).astype(np.int32),
+                }))
+                n_hits += len(qi)
+            gc.collect()
+        del pool_t
+        gc.collect()
+    schema = {"s1_id": pl.String, "cand_id": pl.String, "cos": pl.Float32, "rank": pl.Int32}
+    out = (pl.concat(parts) if parts else pl.DataFrame(schema=schema)).sort("s1_id", "rank")
+    write_parquet(out, out_path or part_path(cfg, split, "R5", country),
+                  metadata={"config_hash": cfg.hash, "retriever": "R5", "country": country})
+    return {"queries": queries.height, "hits": n_hits, "k": k}
+
+
 def _expected_parts(cfg, split: str, country: str) -> list[Path]:
     """Every part a finished search of `country` leaves on disk under this config."""
     rids = [rid for rid, _field, attr in _FORWARD if int(getattr(cfg.stage2, attr)) > 0]
+    if skel_k(cfg) > 0:
+        rids.append("R5")
     return [part_path(cfg, split, rid, country) for rid in (*rids, "R4")]
 
 
@@ -510,7 +583,7 @@ def run(cfg, split: str, mode: str, resume: bool = False,
     same country and the merge reads whichever parts exist, exactly as if one machine
     had run them all.
     """
-    known_rids = [rid for rid, _field, _attr in _FORWARD] + ["R4"]
+    known_rids = [rid for rid, _field, _attr in _FORWARD] + ["R4", "R5"]
     if retrievers is not None:
         unknown = sorted(set(retrievers) - set(known_rids))
         if unknown:
@@ -625,6 +698,17 @@ def run(cfg, split: str, mode: str, resume: bool = False,
                 per_country["retrievers"][rid] = _timed(
                     rid, lambda rid=rid, field=field, k=k, target=target: _run_forward(
                         rid, field, k, vecs, queries, pool, cfg, split, country, target))
+            skel_target = (part_path(cfg, split, "R5", country) if shard is None
+                           else shard_path(cfg, split, "R5", country, *shard))
+            if skel_k(cfg) <= 0:
+                per_country["retrievers"]["R5"] = {"skipped": "k<=0"}
+            elif "R5" not in wanted:
+                per_country["retrievers"]["R5"] = {"skipped": "not in --retrievers"}
+            elif resume and part_is_done(cfg, skel_target):
+                per_country["retrievers"]["R5"] = {"skipped": "resume: part exists"}
+            else:
+                per_country["retrievers"]["R5"] = _timed(
+                    "R5", lambda: _run_skel(queries, pool, cfg, split, country, skel_target))
             if "R4" not in wanted:
                 per_country["retrievers"]["R4"] = {"skipped": "not in --retrievers"}
             elif resume and part_is_done(cfg, part_path(cfg, split, "R4", country)):

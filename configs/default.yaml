@@ -157,6 +157,17 @@ stage2:
   # cos_comb falls back to cos_name.
   empty_addr_comb_fallback: name
 
+# R5, the name-skeleton retriever (src/stage2_search.py:_run_skel). Deliberately a
+# top-level section outside the candidate hash: adding R5 must not invalidate the R1/R2/R4
+# parts already searched under the stage2 hash (hours of search on each machine). The
+# merge picks up R5 parts when they exist; Stage 3 test refuses a model that uses
+# rank_r5 when the test candidates carry no R5 hits. k: 0 disables it.
+stage2_skel:
+  k: 20
+  min_df: 2
+  max_df: 0.05
+  keep_top: 20
+
 # Verification-only knobs. Deliberately outside the candidate-hash subtrees: changing how
 # many entities the AUC is estimated over does not change what Stage 2 produces, and G2.4
 # compares candidate hashes.

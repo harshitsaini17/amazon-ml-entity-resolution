@@ -181,7 +181,7 @@ import yaml                                                            # noqa: E
 from pathlib import Path                                               # noqa: E402
 
 from src.config import load_config                                     # noqa: E402
-from src.stage2_search import (_cap_queries, part_path, query_ids, run,  # noqa: E402
+from src.stage2_search import (skel_k, _cap_queries, part_path, query_ids, run,  # noqa: E402
                                search_dir)
 
 # Two countries, one of them absent from any label file, to prove the loop never
@@ -229,6 +229,7 @@ def cfg(tmp_path, monkeypatch):
                      schema={"entity_id": pl.String, "source": pl.Int8,
                              "country": pl.String, "name_core": pl.String,
                              "address_norm": pl.String, "addr_tier": pl.String}
+                     ).with_columns(name_norm=pl.col("name_core")
                      ).write_parquet(adir / "norm.parquet")
     tdir = Path(conf.paths.artifacts) / "train"
     # S1-4 is val because it is the empty-address subject and fit_sample_size is 0, so a
@@ -320,7 +321,8 @@ def test_rerunning_search_produces_byte_identical_parts(cfg):
     run(cfg, "train", "full")
     first = digest()
     run(cfg, "train", "full")
-    expected = len(_forward_enabled(cfg) + ("R4",)) * 2      # retrievers x countries
+    r5 = ("R5",) if skel_k(cfg) > 0 else ()
+    expected = len(_forward_enabled(cfg) + ("R4",) + r5) * 2      # retrievers x countries
     assert digest() == first and len(first) == expected
 
 
@@ -560,3 +562,33 @@ def test_blocked_topk_with_k_larger_than_a_block(monkeypatch):
     got = s2.topk_t(queries, pool_t, 30, 1)
     for w, g in zip(want, got):
         np.testing.assert_allclose(g, w, rtol=1e-6)
+
+
+def test_r5_finds_a_script_mismatched_name(cfg):
+    """R5 retrieves on the name skeleton, so a Devanagari S2 name reaches its Latin S1."""
+    # The shipped max_df (0.05) prunes every word of a 14-record fixture.
+    cfg = load_config("cfg.yaml", ["stage2_skel.max_df=1.0"])
+    adir = Path(cfg.paths.artifacts) / "train"
+    norm = pl.read_parquet(adir / "norm.parquet")
+    extra = pl.DataFrame([("S2-9", 2, "us", "\u0936\u0930\u094d\u092e\u093e \u091f\u094d\u0930\u0947\u0921\u0930\u094d\u0938",
+                           "12 mg rd", "clear", "\u0936\u0930\u094d\u092e\u093e \u091f\u094d\u0930\u0947\u0921\u0930\u094d\u0938"),
+                          ("S1-9", 1, "us", "sharma traders", "44 other st", "clear", "sharma traders")],
+                         orient="row", schema=norm.schema)
+    pl.concat([norm, extra]).write_parquet(adir / "norm.parquet")
+    split = pl.read_parquet(adir / "split.parquet")
+    if "S1-9" not in split["entity_id"].to_list():
+        pl.concat([split, split.head(1).with_columns(entity_id=pl.lit("S1-9"))]).write_parquet(
+            adir / "split.parquet")
+    run(cfg, "train", "full")
+    r5 = pl.read_parquet(part_path(cfg, "train", "R5", "us"))
+    hit = r5.filter(pl.col("s1_id") == "S1-9")
+    assert "S2-9" in hit["cand_id"].to_list()
+    assert hit["rank"].min() == 1
+
+
+def test_r5_is_skipped_when_k_is_zero(cfg):
+    cfg = load_config("cfg.yaml", ["stage2_skel.k=0"])
+    metrics = run(cfg, "train", "full")
+    for per in metrics["countries"].values():
+        assert per["retrievers"]["R5"] == {"skipped": "k<=0"}
+    assert not (search_dir(cfg, "train") / "R5").exists()

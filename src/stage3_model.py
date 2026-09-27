@@ -18,6 +18,7 @@ model, already installed, and no new dependency two days before the deadline.
 """
 from __future__ import annotations
 
+import gc
 import json
 import multiprocessing
 import os
@@ -59,6 +60,8 @@ FEATURES = (
     # must not outvote one conflicting distinctive word.
     "idf_jacc", "unm_idf_a", "unm_idf_b", "unm_n_a", "unm_n_b",
     "a_idf_jacc", "a_unm_idf_a", "a_unm_idf_b", "a_unm_n_a", "a_unm_n_b",
+    # Rank from R5, the name-skeleton retriever (null -> -1 when R5 did not find it).
+    "rank_r5",
 )
 # Columns derived once per entity in _text_index, then joined onto both pair sides.
 DERIVED_COLS = ("sk", "skc", "nonlatin", "askel", "nums", "name_toks", "addr_toks")
@@ -152,10 +155,18 @@ def derive_text(text: pl.DataFrame) -> pl.DataFrame:
         chunks = (text.slice(i, DERIVE_CHUNK_ROWS).select(cols)
                   for i in range(0, text.height, DERIVE_CHUNK_ROWS))
         # spawn, not fork: a forked child inherits Polars' thread pool in whatever state
-        # it was in and deadlocks on first use (measured: hung at 0% CPU).
-        with ProcessPoolExecutor(mp_context=multiprocessing.get_context("spawn")) as pool:
+        # it was in and deadlocks on first use (measured: hung at 0% CPU). Capped like
+        # corpus_idf: one worker per core held ~0.6 GB each and swapped a 16 GB M5.
+        with ProcessPoolExecutor(max_workers=derive_workers(),
+                                 mp_context=multiprocessing.get_context("spawn")) as pool:
             derived = pl.concat(pool.map(_derive_chunk, chunks))
     return pl.concat([text, derived], how="horizontal")
+
+
+def derive_workers() -> int:
+    """Processes for derive_text; BER_DERIVE_WORKERS overrides."""
+    default = min(IDF_MAX_WORKERS, os.cpu_count() or 1)
+    return max(1, int(os.environ.get("BER_DERIVE_WORKERS", default)))
 
 
 def _idf_from_counts(counts: pl.DataFrame, n: pl.DataFrame,
@@ -366,7 +377,7 @@ def _idf_subset(a: list, b: list, countries: list,
 # Python lists on its own, so peak memory is one chunk's objects rather than a whole
 # candidate part's (India test parts are ~2.8M pairs; converting a part at once held
 # several GB of Python lists and swapped a 16 GB machine).
-FEATURE_CHUNK_ROWS = 200_000
+FEATURE_CHUNK_ROWS = int(os.environ.get("BER_FEATURE_CHUNK_ROWS", 200_000))
 
 
 def feature_workers() -> int:
@@ -426,6 +437,9 @@ def build_features(cands: pl.DataFrame, text: pl.DataFrame,
     # Window features need the whole block (every candidate of an S1, every rival of a
     # candidate), and they only read `cands`, so they are computed before chunking.
     # Everything after is per pair, so row chunks give identical values.
+    if "rank_r5" not in cands.columns:
+        # Candidates merged before R5 existed: no R5 hit for any pair.
+        cands = cands.with_columns(pl.lit(None, dtype=pl.Int32).alias("rank_r5"))
     windowed = cands.with_columns(
         pl.len().over("s1_id").alias("n_cand"),
         (pl.col("cos_comb").max().over("s1_id") - pl.col("cos_comb")).alias("cos_gap_top"),
@@ -704,28 +718,53 @@ def _run_test(cfg, metrics: dict) -> dict:
     model, best = bundle["model"], json.loads(best_path(cfg).read_text())
     metrics["best"] = best
     idf = corpus_idf(cfg, "test")
-    text = _text_index(cfg, "test", _pair_entities(cfg, "test"))
     pred: dict[str, set[str]] = {}
     scored_parts: list[pl.DataFrame] = []
+    # One country at a time: the text index is the memory peak of this stage, and
+    # holding every country's (India + US + France, ~8M entities with token lists) at
+    # once needed 12-18 GB and swapped a 16 GB machine. A candidate part holds one
+    # country's pairs only, so per-country indexes give identical features.
+    by_country: dict[str, list[Path]] = {}
+    for part in _part_files(cfg, "test"):
+        by_country.setdefault(part.parent.name, []).append(part)
+    if "rank_r5" in used:
+        # A model that learned from R5 ranks, applied to candidates without R5, would
+        # see rank_r5 = -1 on every pair and underscore exactly the pairs R5 exists for.
+        n_r5 = (pl.scan_parquet([str(p) for ps in by_country.values() for p in ps],
+                                missing_columns="insert")
+                .select(pl.col("rank_r5").is_not_null().sum()).collect().item()
+                if by_country else 0)
+        if not n_r5:
+            raise ValueError("model uses rank_r5 but test candidates have no R5 hits: run "
+                             "--stage 2 --split test --retrievers R5 --resume, then --stage 2m")
     pool = make_feature_pool()
-    with step("stage3 score+decide split=test"):
-        try:
-            for part in _part_files(cfg, "test"):
-                cands = pl.read_parquet(part)
-                if cands.height == 0:
-                    # A country with no candidates (merge skipped it) predicts nothing;
-                    # its entities still get empty rows from write_submission.
-                    continue
-                f = build_features(cands, text, idf, pool)
-                scored = f.select("s1_id", "cand_id").with_columns(
-                    pl.Series("score", model.predict_proba(_matrix(f, used))[:, 1].astype(np.float64)))
-                del f
-                # Parts hold complete s1 blocks, so per-entity rules see every candidate.
-                pred.update(_apply_best(scored, best))
-                scored_parts.append(scored)
-        finally:
-            if pool is not None:
-                pool.shutdown()
+    try:
+        for country_dir, parts in sorted(by_country.items()):
+            parts = [p for p in parts if pl.scan_parquet(p).select(pl.len()).collect().item()]
+            if not parts:
+                # A country with no candidates (merge skipped it) predicts nothing;
+                # its entities still get empty rows from write_submission.
+                continue
+            with step(f"stage3 score+decide split=test {country_dir}"):
+                ids = (pl.scan_parquet([str(p) for p in parts])
+                       .select(pl.concat_list("s1_id", "cand_id").alias("entity_id"))
+                       .explode("entity_id").unique().collect().get_column("entity_id"))
+                text = _text_index(cfg, "test", ids)
+                del ids
+                for part in parts:
+                    f = build_features(pl.read_parquet(part), text, idf, pool)
+                    scored = f.select("s1_id", "cand_id").with_columns(
+                        pl.Series("score", model.predict_proba(_matrix(f, used))[:, 1].astype(np.float64)))
+                    del f
+                    # Parts hold complete s1 blocks, so per-entity rules see every candidate.
+                    pred.update(_apply_best(scored, best))
+                    scored_parts.append(scored)
+                    gc.collect()
+                del text
+                gc.collect()
+    finally:
+        if pool is not None:
+            pool.shutdown()
     # Saved so a different decision rule can be applied to test without re-scoring:
     # python -m src.redecide --t1 ... (seconds instead of the whole stage).
     if scored_parts:

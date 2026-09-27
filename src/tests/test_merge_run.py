@@ -73,6 +73,7 @@ def cfg(tmp_path, monkeypatch):
                      schema={"entity_id": pl.String, "source": pl.Int8,
                              "country": pl.String, "name_core": pl.String,
                              "address_norm": pl.String, "addr_tier": pl.String}
+                     ).with_columns(name_norm=pl.col("name_core")
                      ).write_parquet(adir / "norm.parquet")
     tdir = Path(conf.paths.artifacts) / "train"
     # All val: fit_sample_size is 0, so a fit entity is never queried, and these tests
