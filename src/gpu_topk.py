@@ -5,8 +5,10 @@ per retriever. A GPU has ~10x the bandwidth: the query block times the pool (spa
 sparse -> dense block) and the per-row top-k both run on device.
 
 The dense similarity block is (rows x pool) float32, so queries are split into
-sub-blocks that fit `BER_GPU_BLOCK_BYTES` (default 2 GB): 4.7M pool records allow
-~100 query rows per sub-block. The pool matrix stays resident for the whole call.
+sub-blocks that fit `BER_GPU_BLOCK_BYTES` (default 512 MB). Peak device memory is
+~6x the block: the negated copy, argpartition's int64 indices and unravel_index
+temporaries each rival it, so a 2 GB block ran a 15 GB T4 out of memory. The pool
+matrix stays resident for the whole call.
 
 Output contract matches topk_t: (query idx, pool idx, cosine), sorted by query asc,
 cosine desc, pool idx asc, and only hits with cosine > 0 (sparse_dot_topn never returns
@@ -26,7 +28,7 @@ def topk_t_gpu(queries: sp.csr_matrix, pool_t: sp.csr_matrix,
     import cupyx.scipy.sparse as csp
 
     n_pool = pool_t.shape[1]
-    budget = int(os.environ.get("BER_GPU_BLOCK_BYTES", str(2 * 1024 ** 3)))
+    budget = int(os.environ.get("BER_GPU_BLOCK_BYTES", str(512 * 1024 ** 2)))
     rows_per_block = max(1, budget // (4 * max(n_pool, 1)))
     pool_gpu = csp.csr_matrix(pool_t.astype(np.float32))
     out_q, out_p, out_c = [], [], []
