@@ -29,7 +29,7 @@ read -r -a EXTRA_ARGS <<< "${EXTRA:-}"
 TRAIN_SET=(--set "stage2.query_cap_per_country=${TRAIN_CAP}")
 
 log() { printf '\n==> %s\n' "$*" >&2; }
-run() { log "python -m src.run $*"; "$PY" -m src.run "$@" "${EXTRA_ARGS[@]}"; }
+run() { log "python -m src.run $*"; "$PY" -m src.run "$@" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}; }
 
 check_data() {
     local f missing=0
