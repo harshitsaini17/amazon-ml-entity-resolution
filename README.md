@@ -136,8 +136,9 @@ are lost, not just the final score. The results are written to
 | L4 decision | The final validation F0.5, and a breakdown of every mistake by cause | as high as possible |
 | L5 submission | Are the test output files valid, and was every country searched? | PASS |
 
-To see actual examples of mistakes, look in `reports/layers/debug/`. Each file is a
-table with both records' real names and addresses:
+To see actual examples of mistakes, look in `reports/layers/debug/` after running
+this step. Each file is a table with both records' real names and addresses (these
+files are not committed, because they contain challenge data):
 
 - `L1_country_split_pairs.tsv`: true matches split across two countries.
 - `L2m_retrieval_misses.tsv`: true matches the search never found.

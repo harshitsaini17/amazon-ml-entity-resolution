@@ -15,3 +15,5 @@ logs/
 # Crash dumps and submission packages
 core.*
 *_submission.zip
+reports/layers/debug/
+reports/stage0_samples/
