@@ -320,10 +320,11 @@ Past that, the float32 sums may differ in the last bit, which can reorder exact 
 
 On India validation data the model has not seen:
 
-- **Final score:** macro F0.5 of **0.9117**. The best possible score with the same
-  candidates would be 0.9687.
+- **Final score:** macro F0.5 of **0.9496** (was 0.9117 before the
+  `experiments/LOG.md` hypotheses H1, H2, H5 and H6). The best possible score with the
+  same candidates would be 0.9687.
 - **Search:** finds 92% of true matches.
-- **Model:** AUC 0.9994.
+- **Model:** AUC 0.9999.
 - **Test search progress:** France is complete. India and US still need Step 7, so
   their rows are currently empty.
 
@@ -337,7 +338,7 @@ On India validation data the model has not seen:
 | 1 | `src/stage1_normalize.py` | Cleans names (case, legal suffixes like "Pvt Ltd", numbers), addresses (postcode, house number) and countries |
 | 2 | `src/stage2_search.py` | For each country, finds similar names and similar addresses using TF-IDF, and also searches in reverse |
 | 2m | `src/stage2_merge.py` | Combines the searches, keeps the best 100 candidates per business, and writes `candidate_pairs.tsv` |
-| 3 | `src/stage3_model.py` | Scores each candidate pair with a gradient-boosted classifier (35 features), keeps confident matches, and writes `matching_results.tsv` |
+| 3 | `src/stage3_model.py` | Scores each candidate pair with a gradient-boosted classifier (55 features), keeps confident matches, and writes `matching_results.tsv` |
 | eval | `src/evaluate_layers.py` | The per-layer checks from Step 6 |
 
 Every setting lives in `configs/default.yaml`, with a comment explaining why it has

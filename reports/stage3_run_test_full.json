@@ -1,11 +1,11 @@
 {
   "best": {
-    "alpha": 0.7,
-    "macro_f05": 0.9117109306787919,
+    "alpha": 0.5,
+    "macro_f05": 0.9495541463866775,
     "rule": "D3",
     "score": "GBM",
-    "t1": 0.575,
-    "t2": 0.1
+    "t1": 0.725,
+    "t2": 0.675
   },
   "candidate_tsv": {
     "non_empty": 259434,
@@ -14,7 +14,7 @@
   },
   "config_hash": "6764c52bc499",
   "mode": "full",
-  "n_predicted_non_empty": 204985,
+  "n_predicted_non_empty": 202709,
   "split": "test",
   "submission": {
     "path": "output/matching_results.tsv",

@@ -10,10 +10,11 @@
 
 Three retrieval passes run inside each country: TF-IDF over names (R1), over addresses
 (R2), and a reverse pool-to-S1 pass (R4). Their merged candidates go to a
-gradient-boosted pair classifier over 35 string, number and rank features. A tuned
+gradient-boosted pair classifier over 55 string, number, transliteration and
+token-rarity features. A tuned
 per-S1 decision rule keeps a match only when the classifier is confident *and* the match
 clearly beats its rivals, which trades recall for the precision F0.5 rewards. Out of
-sample on India validation, macro F0.5 is **0.9117** against 0.9687 for a perfect
+sample on India validation, macro F0.5 is **0.9496** against 0.9687 for a perfect
 decision over the same candidates.
 
 ---
@@ -103,16 +104,16 @@ Measured on India val half B, which the model was not fitted on (`reports/layers
 | L1 country block | true pairs within one country | 100.0000% |
 | L2 retrieval | union recall (R1 0.397, R2 0.861) | 0.9199 |
 | L2m merge | cap loss / oracle macro F0.5 | 0.0000 / 0.9687 |
-| L3 model | ROC AUC / average precision | 0.9994 / 0.9873 |
-| L4 decision | **macro F0.5** (pair P 0.970, R 0.838) | **0.9117** |
+| L3 model | ROC AUC / average precision | 0.9999 / 0.9979 |
+| L4 decision | **macro F0.5** (pair P 0.987, R 0.893) | **0.9496** |
 
-- **F_0.5 Score (macro):** 0.9117 on validation.
-- **Where the 0.057 gap to the oracle goes:**
+- **F_0.5 Score (macro):** 0.9496 on validation.
+- **Where the 0.019 gap to the oracle goes:**
 
   | error type | pairs |
   | --- | --- |
-  | wrong merges | 1,126 |
-  | matches scored but rejected | 3,587 |
+  | wrong merges | 504 |
+  | matches scored but rejected | 1,209 |
   | matches never retrieved | 3,460 |
 
 - **Common false positives (wrong merges):** exact or near-exact name duplicates that
@@ -124,6 +125,17 @@ Measured on India val half B, which the model was not fitted on (`reports/layers
   (`Shree Energy Pvt Ltd` vs its Malayalam form) and digit/letter swaps
   (`Trifecta Techn0logies`). Also truncated legal forms that fall just under t1
   (scores around 0.70).
+- **What fixed most of them:** the analysis above drove four adopted hypotheses, listed
+  in `experiments/LOG.md`:
+  - Indic-to-Latin transliteration with a consonant skeleton, which fixes cross-script
+    pairs.
+  - Address number agreement, so a conflicting house number rejects a name duplicate.
+  - IDF-weighted name tokens.
+  - IDF-weighted address tokens, so one rare conflicting word outweighs shared city
+    words.
+
+  Together they cut wrong merges from 1,126 to 504 and decision misses from 3,587 to
+  1,209.
 
 ---
 

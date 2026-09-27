@@ -1,0 +1,14 @@
+{"macro_f05": 0.9117109306787919, "auc": 0.9994144006541827, "n_iter": 521, "fit_s": 34.2, "n_features": 35, "best": {"rule": "D3", "t1": 0.575, "t2": 0.1, "alpha": 0.7}, "name": "baseline", "seed": 42}
+{"macro_f05": 0.9118439420535963, "auc": 0.9994089567437059, "n_iter": 409, "fit_s": 28.2, "n_features": 35, "best": {"rule": "D3", "t1": 0.625, "t2": 0.1, "alpha": 0.7}, "name": "baseline", "seed": 1}
+{"macro_f05": 0.9119512837243587, "auc": 0.9994044826251917, "n_iter": 456, "fit_s": 30.5, "n_features": 35, "best": {"rule": "D3", "t1": 0.625, "t2": 0.1, "alpha": 0.7}, "name": "baseline", "seed": 2}
+{"macro_f05": 0.933915353154254, "auc": 0.9997530667214963, "n_iter": 349, "fit_s": 24.7, "n_features": 40, "best": {"rule": "D3", "t1": 0.725, "t2": 0.1, "alpha": 0.7}, "name": "h1_translit", "seed": 42}
+{"macro_f05": 0.934041456263102, "auc": 0.999765574360607, "n_iter": 366, "fit_s": 26.5, "n_features": 40, "best": {"rule": "D3", "t1": 0.675, "t2": 0.1, "alpha": 0.7}, "name": "h1_translit", "seed": 1}
+{"macro_f05": 0.938448198507256, "auc": 0.9998065263320991, "n_iter": 367, "fit_s": 32.0, "n_features": 45, "best": {"rule": "D3", "t1": 0.75, "t2": 0.75, "alpha": 0.5}, "name": "h2_address_numbers", "seed": 42}
+{"macro_f05": 0.9389104738819278, "auc": 0.9998073734115386, "n_iter": 366, "fit_s": 31.6, "n_features": 45, "best": {"rule": "D3", "t1": 0.65, "t2": 0.1, "alpha": 0.7}, "name": "h2_address_numbers", "seed": 1}
+{"macro_f05": 0.9377959881454384, "auc": 0.9998065263320991, "n_iter": 367, "fit_s": 32.2, "n_features": 45, "best": {"rule": "EF", "t1": 1.0, "t2": 0.0, "alpha": null}, "name": "h3_expected_f", "seed": 42}
+{"macro_f05": 0.9387950494282776, "auc": 0.9997971652909566, "n_iter": 443, "fit_s": 47.8, "n_features": 45, "best": {"rule": "D3", "t1": 0.725, "t2": 0.1, "alpha": 0.7}, "name": "h4_capacity", "seed": 42}
+{"macro_f05": 0.9466911145296135, "auc": 0.999894684854966, "n_iter": 348, "fit_s": 30.1, "n_features": 50, "best": {"rule": "D3", "t1": 0.675, "t2": 0.1, "alpha": 0.7}, "name": "h5_idf_tokens", "seed": 42}
+{"macro_f05": 0.9467421963471182, "auc": 0.9998950637977486, "n_iter": 321, "fit_s": 29.0, "n_features": 50, "best": {"rule": "D3", "t1": 0.775, "t2": 0.725, "alpha": 0.5}, "name": "h5_idf_tokens", "seed": 1}
+{"macro_f05": 0.9466911145296135, "auc": 0.999894684854966, "n_iter": 348, "fit_s": 30.8, "n_features": 50, "best": {"rule": "D3", "t1": 0.675, "t2": 0.1, "alpha": 0.7}, "name": "incumbent_h5", "seed": 42}
+{"macro_f05": 0.9490118764435511, "auc": 0.9999186696007207, "n_iter": 352, "fit_s": 35.1, "n_features": 55, "best": {"rule": "D3", "t1": 0.7, "t2": 0.1, "alpha": 0.7}, "name": "h6_addr_idf", "seed": 42}
+{"macro_f05": 0.9487537458482289, "auc": 0.9999167856170589, "n_iter": 300, "fit_s": 30.2, "n_features": 55, "best": {"rule": "D3", "t1": 0.6, "t2": 0.1, "alpha": 0.7}, "name": "h6_addr_idf", "seed": 1}

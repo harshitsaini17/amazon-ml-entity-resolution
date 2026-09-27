@@ -1,8 +1,6 @@
 | Gate | Threshold | Measured | Status |
 | --- | --- | --- | --- |
-| L1 country block (train true pairs) | >= 99.9000% of true pairs in one country | 100.0000% (0 of 7,638,365 pairs split) | PASS |
-| L1 train S1 with an empty country pool | 0 (an S1 whose country has no S2/S3 records can match nothing) | 0 | PASS |
-| L1 train empty name_core | below 0.5000% | 0.0000% | PASS |
-| L1 test S1 with an empty country pool | 0 (an S1 whose country has no S2/S3 records can match nothing) | 0 | PASS |
-| L1 test empty name_core | below 0.5000% | 0.0000% | PASS |
-| L1 open-set countries | test-only countries still normalized | test-only: ['france'] | PASS |
+| L3 pair classifier ROC AUC (out of sample) | >= 0.95 | AUC=0.9999 AP=0.9979 over 1,207,881 pairs | PASS |
+| L4 macro F0.5 (val half B, out of sample) | clearly above predicting nothing | 0.9496 vs all-empty 0.0543; precision=0.987 recall=0.893 | PASS |
+| L4 decision gap to oracle | report only | oracle=0.9687 actual=0.9496 gap=0.0191 | PASS |
+| L4 error attribution | report only | wrong merges=504, decision misses=1,209, retrieval misses=3,460 | PASS |
