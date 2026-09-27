@@ -5,6 +5,7 @@ import json
 import os
 import platform
 import resource
+import sys
 import shutil
 import subprocess
 import threading
@@ -55,7 +56,9 @@ def peak_rss_gb() -> float:
     """Process high-water mark since start, NOT a per-step peak: ru_maxrss only ever
     rises, so a step that used less memory than an earlier one still reports the
     earlier number. `step()` samples RSS directly for the per-step figure."""
-    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20, 2)
+    # ru_maxrss is KiB on Linux but bytes on macOS (which printed "5748 GB" there).
+    per_gb = 2**30 if sys.platform == "darwin" else 2**20
+    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / per_gb, 2)
 
 
 _GIT_COMMIT: str | None = None

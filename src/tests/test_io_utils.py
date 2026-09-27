@@ -142,3 +142,17 @@ def test_step_appends_under_a_matching_header(tmp_path):
     lines = log.read_text().strip().splitlines()
     assert len(lines) == 4                               # header, rule, two rows
     assert not list(tmp_path.glob("*legacy*"))
+
+
+def test_peak_rss_uses_bytes_on_macos(monkeypatch):
+    """macOS reports ru_maxrss in bytes, Linux in KiB; both must print ~GB."""
+    import resource
+    import types
+    from src import io_utils
+    fake = types.SimpleNamespace(ru_maxrss=3 * 2**30)          # 3 GiB in bytes
+    monkeypatch.setattr(resource, "getrusage", lambda who: fake)
+    monkeypatch.setattr(io_utils.sys, "platform", "darwin")
+    assert io_utils.peak_rss_gb() == 3.0
+    fake.ru_maxrss = 3 * 2**20                                  # 3 GiB in KiB
+    monkeypatch.setattr(io_utils.sys, "platform", "linux")
+    assert io_utils.peak_rss_gb() == 3.0
